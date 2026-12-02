@@ -1,360 +1,855 @@
 """
-interface.py - interface graphique pour dictap.
+interface.py - interface graphique de dictap (PySide6 / QtWidgets).
 
-Ultra simple, joli, sombre. Pilote le moteur Dictap :
-  - Statut en temps réel (Au repos / Chargement / Prêt / Enregistrement / Transcription)
-  - Bouton Démarrer / Arrêter
-  - Dernière transcription affichée + bouton Copier
-  - Réglages rapides : modèle, langue, bip
-  - Fermeture propre de l'app (croix rouge)
+  - La dictée démarre automatiquement (modèle préchargé).
+  - Bouton Pause / Reprendre (Alt+P).
+  - Historique des dernières dictées (en mémoire seulement).
+  - Réglages mémorisés dans %LOCALAPPDATA%\\dictap\\config.json.
 
-Lancer avec :  python interface.py
-                ou double-clic sur lancer.bat
+Accessibilité :
+  - Qt expose rôles et noms à UI Automation (lecteurs d'écran) ; chaque
+    commande reçoit un nom accessible explicite (setAccessibleName).
+  - Les changements de statut sont annoncés (QAccessibleAnnouncementEvent)
+    et recopiés dans le titre de la fenêtre.
+  - Tout est utilisable au clavier (Tab, Entrée, Espace, flèches), avec un
+    focus visible ; la zone défile pour montrer l'élément qui a le focus.
+  - Erreurs bloquantes : boîte de dialogue native (QMessageBox).
+
+Palette et QSS : PROVISOIRES (contrastes WCAG AA), en attendant la direction
+artistique.
+
+Lancer :  lancer.bat   (ou .venv\\Scripts\\python.exe interface.py)
 """
 
-import sys
+import logging
 import os
-import traceback
-import customtkinter as ctk
-from tkinter import messagebox
+import queue
+import sys
 
-from dictap import Dictap
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import (QAccessible, QColor, QFont, QIcon, QKeySequence,
+                           QPalette, QShortcut)
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox,
+                               QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout,
+                               QHeaderView, QLabel, QMainWindow, QMessageBox,
+                               QPlainTextEdit, QProgressBar, QPushButton, QScrollArea,
+                               QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout,
+                               QWidget)
+
+try:
+    from PySide6.QtGui import QAccessibleAnnouncementEvent
+except ImportError:          # Qt < 6.8
+    QAccessibleAnnouncementEvent = None
+
+import audio
+from dictap import DictapEngine, MODEL_SIZE_MB
+from hotkey import is_risky_key
+from logsetup import setup_logging
+from settings import MODEL_SIZES, Settings, app_data_dir
+
+log = logging.getLogger("dictap.ui")
 
 
 def resource_path(relative):
-    """Chemin ressource compatible PyInstaller --onefile (sys._MEIPASS)."""
-    if hasattr(sys, '_MEIPASS'):
-        return os.path.join(sys._MEIPASS, relative)
-    return os.path.join(os.path.abspath(os.path.dirname(__file__)), relative)
+    """Chemin d'une ressource, compatible PyInstaller (sys._MEIPASS)."""
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base, relative)
 
-# ---------- Thème ----------
-ctk.set_appearance_mode("dark")
-ctk.set_default_color_theme("blue")
 
-BG          = "#1A1A1A"
-CARD        = "#242424"
-ACCENT      = "#3B8ED0"
-ACCENT_HOV  = "#2D6FA5"
-GREEN       = "#2ECC71"
-RED         = "#E74C3C"
-ORANGE      = "#F39C12"
-YELLOW      = "#F1C40F"
-GRAY        = "#7F8C8D"
-TEXT        = "#FFFFFF"
-TEXT_MUTED  = "#888888"
+# ======================================================================
+#  Palette provisoire (contrastes vérifiés : texte >= 4.5:1, bordures et
+#  focus >= 3:1 sur leurs fonds)
+# ======================================================================
+BG = "#1B1B1B"
+SURFACE = "#262626"
+FIELD = "#1B1B1B"
+TEXT = "#F0F0F0"
+MUTED = "#C4C4C4"
+BORDER = "#8C8C8C"
+BUTTON = "#333333"
+BUTTON_HOVER = "#404040"
+PRIMARY = "#2A63A0"
+PRIMARY_HOVER = "#3473B5"
+FOCUS = "#FFF59D"
+GREEN = "#6FDC8C"
+RED = "#FF8080"
+ORANGE = "#FFB454"
+YELLOW = "#FFD54F"
 
-# ---------- Mapping langues ----------
-LANG_LABELS = {
-    "Français":  "fr",
-    "Anglais":   "en",
-    "Espagnol":  "es",
-    "Allemand":  "de",
-    "Italien":   "it",
-    "Portugais": "pt",
-    "Auto":      None,
+QSS = f"""
+QWidget {{ font-family: "Segoe UI"; font-size: 11pt; color: {TEXT}; }}
+QMainWindow, QScrollArea, QWidget#content {{ background: {BG}; }}
+QScrollArea {{ border: none; }}
+QGroupBox {{
+    background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 8px;
+    margin-top: 16px; padding: 14px 12px 12px 12px; font-weight: 600;
+}}
+QGroupBox::title {{ subcontrol-origin: margin; left: 12px; padding: 0 4px; color: {MUTED}; }}
+QLabel {{ background: transparent; }}
+QLabel#appTitle {{ font-size: 22pt; font-weight: 700; }}
+QLabel#muted {{ color: {MUTED}; }}
+QLabel#status {{ font-size: 18pt; font-weight: 700; }}
+QLabel#mainHint {{ font-size: 13pt; font-weight: 600; }}
+QLabel#notice {{ color: {ORANGE}; }}
+QPushButton {{
+    background: {BUTTON}; border: 2px solid {BORDER}; border-radius: 6px;
+    padding: 6px 14px; min-height: 22px;
+}}
+QPushButton:hover {{ background: {BUTTON_HOVER}; }}
+QPushButton#primary {{
+    background: {PRIMARY}; color: #FFFFFF; font-size: 13pt; font-weight: 700;
+    padding: 10px; border: 2px solid {PRIMARY};
+}}
+QPushButton#primary:hover {{ background: {PRIMARY_HOVER}; }}
+QComboBox, QDoubleSpinBox, QSpinBox, QPlainTextEdit, QTableWidget {{
+    background: {FIELD}; border: 2px solid {BORDER}; border-radius: 4px; padding: 3px 6px;
+}}
+QComboBox QAbstractItemView {{
+    background: {FIELD}; color: {TEXT}; selection-background-color: {PRIMARY};
+    selection-color: #FFFFFF;
+}}
+QTableWidget {{ gridline-color: {BORDER}; selection-background-color: {PRIMARY};
+               selection-color: #FFFFFF; }}
+QHeaderView::section {{ background: {SURFACE}; color: {MUTED}; border: none; padding: 4px; }}
+QProgressBar {{ background: {FIELD}; border: 2px solid {BORDER}; border-radius: 4px;
+               max-height: 16px; text-align: center; color: {TEXT}; }}
+QProgressBar::chunk {{ background: {GREEN}; }}
+QCheckBox {{ spacing: 8px; padding: 3px; border: 2px solid transparent; border-radius: 4px; }}
+
+QPushButton:focus, QPushButton#primary:focus, QComboBox:focus, QDoubleSpinBox:focus,
+QSpinBox:focus, QPlainTextEdit:focus, QTableWidget:focus, QCheckBox:focus,
+QLabel#status:focus {{
+    border: 2px solid {FOCUS};
+}}
+QLabel#status {{ border: 2px solid transparent; border-radius: 4px; padding: 2px; }}
+"""
+
+LANGUAGES = [("Français", "fr"), ("Anglais", "en"), ("Espagnol", "es"),
+             ("Allemand", "de"), ("Italien", "it"), ("Portugais", "pt"),
+             ("Détection automatique", None)]
+
+MODEL_HELP = {
+    "tiny": "Très rapide, précision faible. Pour essayer ou pour un PC lent.",
+    "base": "Rapide, correct pour des phrases simples.",
+    "small": "Bon compromis vitesse / précision. Recommandé.",
+    "medium": "Nettement meilleur en français, plus lent sur processeur.",
+    "large-v3": "Le plus précis, le plus lent sur processeur.",
 }
 
-MODEL_LABELS = ["tiny", "base", "small", "medium", "large-v3"]
+
+def _size_text(mb):
+    if mb is None:
+        return "?"
+    return f"{mb / 1000:.1f} Go".replace(".", ",") if mb >= 1000 else f"{mb} Mo"
 
 
-class DictapApp(ctk.CTk):
-    """Fenêtre principale."""
+# ======================================================================
+#  Historique
+# ======================================================================
+class HistoryTable(QTableWidget):
+    """Tableau Heure / Texte. Entrée ou Ctrl+C copie la ligne sélectionnée."""
 
-    def __init__(self):
+    copy_requested = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(0, 2, parent)
+        self.setHorizontalHeaderLabels(["Heure", "Texte"])
+        self.verticalHeader().setVisible(False)
+        self.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        self.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
+        self.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.setTabKeyNavigation(False)      # Tab sort du tableau
+        self.setWordWrap(False)
+        self.setMinimumHeight(140)
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter) or event.matches(QKeySequence.Copy):
+            self.copy_requested.emit()
+            return
+        super().keyPressEvent(event)
+
+
+# ======================================================================
+#  Fenêtre principale
+# ======================================================================
+class MainWindow(QMainWindow):
+
+    def __init__(self, engine, settings, log_path, config_problems=()):
         super().__init__()
-        self.title("dictap")
-        self.geometry("440x660")
-        self.minsize(380, 600)
-        self.configure(fg_color=BG)
+        self.engine = engine
+        self.settings = settings
+        self.log_path = log_path
+        self._hotkey_label = settings["hotkey_label"]
+        self._recording = False
+        self._testing_mic = False
+        self._capturing_key = False
+        self._paused = False
+        self._last_status_text = ""
 
-        # File d'attente thread-safe pour les callbacks
-        self.dictap = None
-        self.is_running = False
-        self.last_transcript = ""
+        self.setWindowTitle("dictap")
+        try:
+            self.setWindowIcon(QIcon(resource_path("dictap.ico")))
+        except Exception:
+            log.debug("Icône introuvable", exc_info=True)
 
         self._build_ui()
+        self._load_values()
+        self._connect_signals()
+        self._fit_to_screen()
 
-        # Icône de la fenêtre (best-effort : ignore si absente)
-        try:
-            self.iconbitmap(resource_path("dictap.ico"))
-        except Exception:
-            pass
+        if config_problems:
+            self._notice("Certains réglages enregistrés étaient invalides et ont été "
+                         "remis par défaut (détails dans le journal).")
 
-        # Fermeture propre
-        self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self._poll_timer = QTimer(self)
+        self._poll_timer.timeout.connect(self._poll_events)
+        self._poll_timer.start(50)
 
-    # ---------- Construction de l'UI ----------
+        self._timing_timer = QTimer(self)
+        self._timing_timer.setSingleShot(True)
+        self._timing_timer.setInterval(700)
+        self._timing_timer.timeout.connect(self._apply_timings)
+
+        self._pause_shortcut = QShortcut(QKeySequence("Alt+P"), self)
+        self._pause_shortcut.activated.connect(self._on_pause_clicked)
+        QApplication.instance().focusChanged.connect(self._on_focus_changed)
+
+        self._set_status("loading", "Démarrage…", "Préparation du moteur de dictée.")
+
+    # ------------------------------------------------------------------
+    #  Construction
+    # ------------------------------------------------------------------
     def _build_ui(self):
-        self.grid_columnconfigure(0, weight=1)
-        # Pas de redimensionnement vertical au-delà du contenu
-        self.grid_propagate(False)
+        self.scroll = QScrollArea(self)
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QScrollArea.NoFrame)
+        self.scroll.setFocusPolicy(Qt.NoFocus)   # pas d'arrêt Tab anonyme
+        self.setCentralWidget(self.scroll)
 
-        # Header
-        ctk.CTkLabel(
-            self, text="dictap",
-            font=ctk.CTkFont(size=32, weight="bold"),
-            text_color=TEXT,
-        ).grid(row=0, column=0, pady=(28, 0))
-        ctk.CTkLabel(
-            self, text="Dictée locale par Whisper",
-            font=ctk.CTkFont(size=12),
-            text_color=TEXT_MUTED,
-        ).grid(row=1, column=0, pady=(2, 18))
+        content = QWidget()
+        content.setObjectName("content")
+        self.content = content
+        self.scroll.setWidget(content)
+        root = QVBoxLayout(content)
+        root.setContentsMargins(18, 14, 18, 18)
+        root.setSpacing(10)
 
-        # Carte de statut
-        status_card = ctk.CTkFrame(self, fg_color=CARD, corner_radius=14)
-        status_card.grid(row=2, column=0, padx=20, pady=(0, 10), sticky="ew")
-        status_card.grid_columnconfigure(0, weight=1)
+        # --- En-tête
+        title = QLabel("dictap")
+        title.setObjectName("appTitle")
+        title.setAccessibleName("dictap")
+        subtitle = QLabel("Dictée locale par Whisper · rien ne quitte ton PC")
+        subtitle.setObjectName("muted")
+        root.addWidget(title)
+        root.addWidget(subtitle)
 
-        self.status_dot = ctk.CTkLabel(
-            status_card, text="●",
-            font=ctk.CTkFont(size=56),
-            text_color=GRAY,
-        )
-        self.status_dot.grid(row=0, column=0, pady=(18, 0))
+        # --- Statut
+        status_box = QGroupBox("Statut")
+        status_box.setAccessibleName("Statut")
+        sl = QVBoxLayout(status_box)
+        self.status_label = QLabel()
+        self.status_label.setObjectName("status")
+        self.status_label.setAccessibleName("Statut de la dictée")
+        self.status_label.setTextInteractionFlags(Qt.TextSelectableByKeyboard)
+        self.status_label.setFocusPolicy(Qt.TabFocus)
+        self.hint_label = QLabel()
+        self.hint_label.setObjectName("mainHint")
+        self.hint_label.setWordWrap(True)
+        # Pas de setAccessibleName sur les textes dynamiques : Qt expose alors
+        # le texte lui-même (vérifié par lecture UI Automation).
+        self.notice_label = QLabel()
+        self.notice_label.setObjectName("notice")
+        self.notice_label.setWordWrap(True)
+        self.notice_label.hide()
 
-        self.status_label = ctk.CTkLabel(
-            status_card, text="À l'arrêt",
-            font=ctk.CTkFont(size=18, weight="bold"),
-            text_color=TEXT,
-        )
-        self.status_label.grid(row=1, column=0, pady=(2, 2))
+        level_row = QHBoxLayout()
+        level_caption = QLabel("Niveau du micro")
+        level_caption.setObjectName("muted")
+        self.level_bar = QProgressBar()
+        self.level_bar.setRange(0, 100)
+        self.level_bar.setTextVisible(False)
+        self.level_bar.setAccessibleName("Niveau du micro")
+        level_caption.setBuddy(self.level_bar)
+        level_row.addWidget(level_caption)
+        level_row.addWidget(self.level_bar, 1)
 
-        self.status_hint = ctk.CTkLabel(
-            status_card, text="Clique sur Démarrer pour activer la dictée",
-            font=ctk.CTkFont(size=12),
-            text_color=TEXT_MUTED,
-            wraplength=380,
-        )
-        self.status_hint.grid(row=2, column=0, padx=20, pady=(0, 18))
+        self.pause_btn = QPushButton("Pause")
+        self.pause_btn.setObjectName("primary")
+        self.pause_btn.setAccessibleName("Pause")
+        self.pause_btn.setAccessibleDescription(
+            "Met la dictée en pause ou la reprend. Raccourci Alt+P.")
+        self.pause_btn.setToolTip("Alt+P")
 
-        # Bouton principal
-        self.toggle_btn = ctk.CTkButton(
-            self, text="Démarrer la dictée",
-            font=ctk.CTkFont(size=16, weight="bold"),
-            height=46,
-            corner_radius=10,
-            fg_color=ACCENT,
-            hover_color=ACCENT_HOV,
-            command=self._on_toggle,
-        )
-        self.toggle_btn.grid(row=3, column=0, padx=20, pady=(2, 14), sticky="ew")
+        sl.addWidget(self.status_label)
+        sl.addWidget(self.hint_label)
+        sl.addWidget(self.notice_label)
+        sl.addLayout(level_row)
+        sl.addWidget(self.pause_btn)
+        root.addWidget(status_box)
 
-        # Carte transcription
-        tr_card = ctk.CTkFrame(self, fg_color=CARD, corner_radius=14)
-        tr_card.grid(row=4, column=0, padx=20, pady=(0, 10), sticky="ew")
-        tr_card.grid_columnconfigure(0, weight=1)
+        # --- Historique
+        hist_box = QGroupBox("Dernières dictées")
+        hist_box.setAccessibleName("Dernières dictées")
+        hl = QVBoxLayout(hist_box)
+        self.history = HistoryTable()
+        self.history.setAccessibleName("Historique des dictées")
+        self.history.setAccessibleDescription(
+            "Flèches pour parcourir, Entrée ou Ctrl+C pour copier la dictée sélectionnée.")
+        self.detail = QPlainTextEdit()
+        self.detail.setReadOnly(True)
+        self.detail.setTabChangesFocus(True)
+        self.detail.setMaximumHeight(90)
+        self.detail.setPlaceholderText("Le texte complet de la dictée sélectionnée s'affiche ici.")
+        self.detail.setAccessibleName("Texte complet de la dictée sélectionnée")
+        self.copy_btn = QPushButton("Copier")
+        self.copy_btn.setAccessibleName("Copier la dictée sélectionnée")
+        hl.addWidget(self.history)
+        hl.addWidget(self.detail)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        row.addWidget(self.copy_btn)
+        hl.addLayout(row)
+        root.addWidget(hist_box)
 
-        ctk.CTkLabel(
-            tr_card, text="DERNIÈRE TRANSCRIPTION",
-            font=ctk.CTkFont(size=10, weight="bold"),
-            text_color=TEXT_MUTED,
-        ).grid(row=0, column=0, padx=16, pady=(14, 6), sticky="w")
+        # --- Réglages
+        cfg_box = QGroupBox("Réglages")
+        cfg_box.setAccessibleName("Réglages")
+        form = QFormLayout(cfg_box)
+        form.setLabelAlignment(Qt.AlignLeft)
+        form.setRowWrapPolicy(QFormLayout.WrapLongRows)
+        form.setVerticalSpacing(10)
 
-        self.transcript_text = ctk.CTkTextbox(
-            tr_card, height=110,
-            fg_color=BG, border_width=0,
-            font=ctk.CTkFont(size=13),
-            text_color=TEXT, wrap="word",
-        )
-        self.transcript_text.grid(row=1, column=0, padx=16, pady=(0, 8), sticky="ew")
-        self.transcript_text.insert("1.0", "Aucune transcription pour l'instant.")
-        self.transcript_text.configure(state="disabled")
+        # Micro
+        self.mic_combo = QComboBox()
+        self.mic_combo.setAccessibleName("Micro")
+        self.mic_refresh_btn = QPushButton("Actualiser la liste")
+        self.mic_refresh_btn.setAccessibleName("Actualiser la liste des micros")
+        self.mic_test_btn = QPushButton("Tester le micro (3 s)")
+        self.mic_test_btn.setAccessibleName("Tester le micro pendant 3 secondes")
+        self.mic_test_bar = QProgressBar()
+        self.mic_test_bar.setRange(0, 100)
+        self.mic_test_bar.setTextVisible(False)
+        self.mic_test_bar.setAccessibleName("Niveau du test micro")
+        self.mic_test_result = QLabel("")
+        self.mic_test_result.setWordWrap(True)
+        self.mic_test_result.hide()   # vide : masqué (sinon exposé sous le nom du groupe)
+        mic_box = QVBoxLayout()
+        mic_box.addWidget(self.mic_combo)
+        mic_btns = QHBoxLayout()
+        mic_btns.addWidget(self.mic_refresh_btn)
+        mic_btns.addWidget(self.mic_test_btn)
+        mic_btns.addStretch(1)
+        mic_box.addLayout(mic_btns)
+        mic_box.addWidget(self.mic_test_bar)
+        mic_box.addWidget(self.mic_test_result)
+        mic_label = QLabel("&Micro")
+        mic_label.setBuddy(self.mic_combo)
+        form.addRow(mic_label, mic_box)
 
-        self.copy_btn = ctk.CTkButton(
-            tr_card, text="Copier",
-            font=ctk.CTkFont(size=11),
-            height=26, width=72,
-            fg_color="transparent",
-            border_width=1, border_color="#444444",
-            text_color="#CCCCCC",
-            command=self._on_copy,
-        )
-        self.copy_btn.grid(row=2, column=0, padx=16, pady=(0, 12), sticky="e")
-
-        # Carte réglages
-        cfg_card = ctk.CTkFrame(self, fg_color=CARD, corner_radius=14)
-        cfg_card.grid(row=5, column=0, padx=20, pady=(0, 20), sticky="ew")
-        cfg_card.grid_columnconfigure(1, weight=1)
-
-        ctk.CTkLabel(
-            cfg_card, text="RÉGLAGES",
-            font=ctk.CTkFont(size=10, weight="bold"),
-            text_color=TEXT_MUTED,
-        ).grid(row=0, column=0, columnspan=2, padx=16, pady=(14, 8), sticky="w")
+        # Touche
+        self.key_value = QLabel()
+        self.key_change_btn = QPushButton("Changer la touche…")
+        self.key_change_btn.setAccessibleName("Changer la touche de dictée")
+        self.key_change_btn.setAccessibleDescription(
+            "Après activation, appuie sur la nouvelle touche. Échap pour annuler.")
+        self.key_warning = QLabel("")
+        self.key_warning.setObjectName("notice")
+        self.key_warning.setWordWrap(True)
+        self.key_warning.hide()
+        self.suppress_check = QCheckBox("Neutraliser la fonction normale de la touche")
+        self.suppress_check.setAccessibleName("Neutraliser la fonction normale de la touche")
+        key_box = QVBoxLayout()
+        key_row = QHBoxLayout()
+        key_row.addWidget(self.key_value, 1)
+        key_row.addWidget(self.key_change_btn)
+        key_box.addLayout(key_row)
+        key_box.addWidget(self.key_warning)
+        key_box.addWidget(self.suppress_check)
+        key_label = QLabel("Touche de dictée")
+        key_label.setBuddy(self.key_change_btn)
+        form.addRow(key_label, key_box)
 
         # Modèle
-        ctk.CTkLabel(
-            cfg_card, text="Modèle",
-            font=ctk.CTkFont(size=13), text_color=TEXT,
-        ).grid(row=1, column=0, padx=16, pady=6, sticky="w")
-        self.model_menu = ctk.CTkOptionMenu(
-            cfg_card, values=MODEL_LABELS,
-            fg_color=BG, button_color=ACCENT, button_hover_color=ACCENT_HOV,
-            height=28, command=self._on_model_change,
-        )
-        self.model_menu.set("small")
-        self.model_menu.grid(row=1, column=1, padx=16, pady=6, sticky="ew")
+        self.model_combo = QComboBox()
+        self.model_combo.setAccessibleName("Modèle de transcription")
+        for name in MODEL_SIZES:
+            self.model_combo.addItem(f"{name}  ({_size_text(MODEL_SIZE_MB.get(name))})", name)
+        self.model_help = QLabel()
+        self.model_help.setWordWrap(True)
+        self.model_help.setObjectName("muted")
+        model_box = QVBoxLayout()
+        model_box.addWidget(self.model_combo)
+        model_box.addWidget(self.model_help)
+        model_label = QLabel("Mo&dèle")
+        model_label.setBuddy(self.model_combo)
+        form.addRow(model_label, model_box)
 
         # Langue
-        ctk.CTkLabel(
-            cfg_card, text="Langue",
-            font=ctk.CTkFont(size=13), text_color=TEXT,
-        ).grid(row=2, column=0, padx=16, pady=6, sticky="w")
-        self.lang_menu = ctk.CTkOptionMenu(
-            cfg_card, values=list(LANG_LABELS.keys()),
-            fg_color=BG, button_color=ACCENT, button_hover_color=ACCENT_HOV,
-            height=28, command=self._on_lang_change,
-        )
-        self.lang_menu.set("Français")
-        self.lang_menu.grid(row=2, column=1, padx=16, pady=6, sticky="ew")
+        self.lang_combo = QComboBox()
+        self.lang_combo.setAccessibleName("Langue parlée")
+        for label, code in LANGUAGES:
+            self.lang_combo.addItem(label, code)
+        lang_label = QLabel("&Langue")
+        lang_label.setBuddy(self.lang_combo)
+        form.addRow(lang_label, self.lang_combo)
 
-        # Bip
-        ctk.CTkLabel(
-            cfg_card, text="Bip sonore",
-            font=ctk.CTkFont(size=13), text_color=TEXT,
-        ).grid(row=3, column=0, padx=16, pady=6, sticky="w")
-        self.beep_switch = ctk.CTkSwitch(
-            cfg_card, text="",
-            fg_color=ACCENT, progress_color=BG,
-            button_color="#FFFFFF", button_hover_color="#DDDDDD",
-            command=self._on_beep_toggle,
-        )
-        self.beep_switch.select()
-        self.beep_switch.grid(row=3, column=1, padx=16, pady=6, sticky="w")
+        # Options
+        self.beep_check = QCheckBox("Bip au début et à la fin")
+        self.beep_check.setAccessibleName("Bip au début et à la fin de l'enregistrement")
+        self.clip_check = QCheckBox("Restaurer le presse-papiers après le collage")
+        self.clip_check.setAccessibleName("Restaurer le presse-papiers après le collage")
+        opt_box = QVBoxLayout()
+        opt_box.addWidget(self.beep_check)
+        opt_box.addWidget(self.clip_check)
+        form.addRow(QLabel("Options"), opt_box)
 
-        # Pied de page discret
-        ctk.CTkLabel(
-            self,
-            text="Maintiens Verr Maj pour dicter · Relâche pour coller",
-            font=ctk.CTkFont(size=10),
-            text_color=TEXT_MUTED,
-        ).grid(row=6, column=0, pady=(0, 14))
+        # Délais
+        self.hold_spin = QDoubleSpinBox()
+        self.hold_spin.setRange(0.05, 2.0)
+        self.hold_spin.setSingleStep(0.05)
+        self.hold_spin.setDecimals(2)
+        self.hold_spin.setSuffix(" s")
+        self.hold_spin.setAccessibleName("Durée d'appui pour le mode maintien, en secondes")
+        self.tap_spin = QDoubleSpinBox()
+        self.tap_spin.setRange(0.10, 1.5)
+        self.tap_spin.setSingleStep(0.05)
+        self.tap_spin.setDecimals(2)
+        self.tap_spin.setSuffix(" s")
+        self.tap_spin.setAccessibleName("Délai maximal du double appui, en secondes")
+        self.max_spin = QSpinBox()
+        self.max_spin.setRange(1, 60)
+        self.max_spin.setSuffix(" min")
+        self.max_spin.setAccessibleName("Durée maximale du mode mains libres, en minutes")
+        for text, spin in (("Appui long", self.hold_spin), ("Double appui", self.tap_spin),
+                           ("Mains libres max.", self.max_spin)):
+            lbl = QLabel(text)
+            lbl.setBuddy(spin)
+            form.addRow(lbl, spin)
 
-    # ---------- Actions UI ----------
-    def _on_toggle(self):
-        if not self.is_running:
-            self._start()
+        # Journal
+        self.logs_btn = QPushButton("Ouvrir le dossier des journaux")
+        self.logs_btn.setAccessibleName("Ouvrir le dossier des journaux")
+        self.logs_btn.setAccessibleDescription(str(app_data_dir()))
+        form.addRow(self.logs_btn)
+        root.addWidget(cfg_box)
+
+        footer = QLabel("Échap pendant un enregistrement : annuler · Alt+P : pause")
+        footer.setObjectName("muted")
+        footer.setWordWrap(True)
+        root.addWidget(footer)
+        root.addStretch(1)
+
+    def _load_values(self):
+        s = self.settings
+        self._fill_mic_combo()
+        self._update_key_display(s["hotkey_scan_code"], s["hotkey_label"])
+        self.suppress_check.setChecked(s["suppress_hotkey"])
+        self.model_combo.setCurrentIndex(MODEL_SIZES.index(s["model_size"]))
+        self._update_model_help()
+        idx = next((i for i, (_, c) in enumerate(LANGUAGES) if c == s["language"]), 0)
+        self.lang_combo.setCurrentIndex(idx)
+        self.beep_check.setChecked(s["beep"])
+        self.clip_check.setChecked(s["restore_clipboard"])
+        self.hold_spin.setValue(s["hold_threshold_s"])
+        self.tap_spin.setValue(s["double_tap_window_s"])
+        self.max_spin.setValue(max(1, round(s["handsfree_max_s"] / 60)))
+
+    def _connect_signals(self):
+        self.pause_btn.clicked.connect(self._on_pause_clicked)
+        self.copy_btn.clicked.connect(self._copy_selected)
+        self.history.copy_requested.connect(self._copy_selected)
+        self.history.itemSelectionChanged.connect(self._on_history_selection)
+        self.mic_combo.currentIndexChanged.connect(self._on_mic_changed)
+        self.mic_refresh_btn.clicked.connect(self._on_mic_refresh)
+        self.mic_test_btn.clicked.connect(self._on_mic_test)
+        self.key_change_btn.clicked.connect(self._on_change_key)
+        self.suppress_check.toggled.connect(lambda v: self._apply(suppress_hotkey=v))
+        self.model_combo.currentIndexChanged.connect(self._on_model_changed)
+        self.lang_combo.currentIndexChanged.connect(
+            lambda i: self._apply(language=self.lang_combo.itemData(i)))
+        self.beep_check.toggled.connect(lambda v: self._apply(beep=v))
+        self.clip_check.toggled.connect(lambda v: self._apply(restore_clipboard=v))
+        for spin in (self.hold_spin, self.tap_spin, self.max_spin):
+            spin.valueChanged.connect(lambda _v: self._timing_timer.start())
+        self.logs_btn.clicked.connect(self._open_logs)
+
+    def _fit_to_screen(self):
+        """Hauteur adaptée au contenu, sans dépasser la zone utile de l'écran."""
+        self.content.adjustSize()
+        hint = self.content.sizeHint()
+        screen = self.screen() or QApplication.primaryScreen()
+        avail = screen.availableGeometry()
+        width = min(max(hint.width() + 30, 480), avail.width() - 40)
+        height = min(hint.height() + 10, int(avail.height() * 0.9))
+        self.resize(width, height)
+        self.setMinimumSize(min(400, avail.width()), min(320, avail.height()))
+
+    # ------------------------------------------------------------------
+    #  Statut
+    # ------------------------------------------------------------------
+    STATUS_STYLE = {
+        "loading": ("◌", YELLOW),
+        "ready": ("●", GREEN),
+        "recording": ("◉", RED),
+        "transcribing": ("◐", ORANGE),
+        "paused": ("‖", MUTED),
+        "error": ("⚠", RED),
+    }
+
+    def _set_status(self, kind, text, hint, announce=True):
+        symbol, color = self.STATUS_STYLE[kind]
+        self.status_label.setText(f"{symbol} {text}")
+        self.status_label.setStyleSheet(f"color: {color};")
+        self.status_label.setAccessibleName(f"Statut : {text}")
+        self.hint_label.setText(hint)
+        self.setWindowTitle(f"dictap — {text}")
+        if announce and text != self._last_status_text:
+            self._announce(text)
+        self._last_status_text = text
+
+    def _main_hint(self):
+        return (f"Maintiens {self._hotkey_label} pour parler · "
+                "Double appui pour le mode mains libres")
+
+    def _announce(self, text):
+        """Fait lire un message par le lecteur d'écran (Qt >= 6.8)."""
+        if QAccessibleAnnouncementEvent is None:
+            return
+        try:
+            QAccessible.updateAccessibility(
+                QAccessibleAnnouncementEvent(self.status_label, text))
+        except Exception:
+            log.debug("Annonce accessible impossible", exc_info=True)
+
+    def _notice(self, text):
+        if text:
+            self.notice_label.setText(f"⚠ {text}")
+            self.notice_label.show()
+            self._announce(text)
         else:
-            self._stop()
+            self.notice_label.hide()
 
-    def _start(self):
-        config = {
-            "model_size":     self.model_menu.get(),
-            "language":       LANG_LABELS.get(self.lang_menu.get(), "fr"),
-            "beep_on_record": bool(self.beep_switch.get()),
-        }
-        self.dictap = Dictap(
-            config=config,
-            on_status=self._on_status,
-            on_transcript=self._on_transcript,
-        )
-        self.dictap.start()
-        self.is_running = True
-        self.toggle_btn.configure(
-            text="Arrêter", fg_color=RED, hover_color="#A93226",
-        )
-
-    def _stop(self):
-        if self.dictap:
-            self.dictap.stop()
-        self.is_running = False
-        self.toggle_btn.configure(
-            text="Démarrer la dictée", fg_color=ACCENT, hover_color=ACCENT_HOV,
-        )
-        self._set_status("stopped")
-
-    def _on_copy(self):
-        if self.last_transcript:
-            import pyperclip
+    # ------------------------------------------------------------------
+    #  Événements du moteur (lus sur le thread de l'interface)
+    # ------------------------------------------------------------------
+    def _poll_events(self):
+        level = None
+        for _ in range(200):
             try:
-                pyperclip.copy(self.last_transcript)
+                ev = self.engine.events.get_nowait()
+            except queue.Empty:
+                break
+            if ev["type"] == "level":
+                level = ev["value"]
+                continue
+            try:
+                self._handle_event(ev)
             except Exception:
-                pass
+                log.exception("Erreur d'affichage de l'événement %s", ev.get("type"))
+        if level is not None:
+            bar = self.mic_test_bar if self._testing_mic else self.level_bar
+            bar.setValue(int(level * 100))
 
-    def _on_model_change(self, value):
-        if self.dictap and self.is_running:
-            self.dictap.update_config("model_size", value)
+    def _handle_event(self, ev):
+        kind = ev["type"]
+        if kind == "loading":
+            size = _size_text(ev.get("size_mb"))
+            if ev.get("downloading"):
+                hint = (f"Téléchargement du modèle ({size}) : une seule fois, "
+                        "une connexion Internet est nécessaire.")
+            else:
+                hint = f"Modèle déjà sur le disque ({size}) : quelques secondes."
+            self._set_status("loading", f"Chargement du modèle {ev['model']}…", hint)
+        elif kind == "ready":
+            self._recording = False
+            self._paused = False
+            self.level_bar.setValue(0)
+            self._set_pause_button(paused=False)
+            self._set_status("ready", "Prêt", self._main_hint())
+        elif kind == "paused":
+            self._recording = False
+            self._paused = True
+            self.level_bar.setValue(0)
+            self._set_pause_button(paused=True)
+            self._set_status("paused", "En pause",
+                             f"{self._hotkey_label} a retrouvé sa fonction normale. "
+                             "Active « Reprendre » (Alt+P) pour dicter.")
+        elif kind == "recording":
+            self._recording = True
+            self._notice("")
+            if ev.get("mode") == "handsfree":
+                self._set_status("recording", "Écoute (mains libres)",
+                                 f"Parle. Appuie une fois sur {self._hotkey_label} pour "
+                                 "terminer · Échap pour annuler.")
+            else:
+                self._set_status("recording", "Écoute",
+                                 f"Parle. Relâche {self._hotkey_label} pour transcrire · "
+                                 "Échap pour annuler.")
+        elif kind == "transcribing":
+            self._recording = False
+            self.level_bar.setValue(0)
+            self._set_status("transcribing",
+                             f"Transcription de {ev['duration']:.1f} s…".replace(".", ","),
+                             "Le texte sera collé dans l'application active.")
+        elif kind == "transcript":
+            self._add_history(ev["time"], ev["text"])
+            self._announce("Texte collé")
+        elif kind == "cancelled":
+            self._recording = False
+            self._announce("Enregistrement annulé")
+        elif kind == "hotkey":
+            self._capturing_key = False
+            self.key_change_btn.setEnabled(True)
+            self._update_key_display(ev["scan_code"], ev["label"])
+            if self._paused:
+                self._set_status("paused", "En pause", self.hint_label.text(), announce=False)
+            else:
+                self._set_status("ready", "Prêt", self._main_hint(), announce=False)
+            self._announce(f"Touche de dictée : {ev['label']}")
+        elif kind == "mic_test":
+            self._testing_mic = False
+            self.mic_test_btn.setEnabled(True)
+            self.mic_test_bar.setValue(0)
+            peak_pct = round(ev["peak"] * 100)
+            if ev["ok"]:
+                msg = f"Signal reçu (pic {peak_pct} %). Le micro fonctionne."
+            else:
+                msg = (f"Signal très faible (pic {peak_pct} %). Parle pendant le test, "
+                       "vérifie le micro choisi et l'autorisation Windows "
+                       "(Confidentialité > Microphone).")
+            self._set_mic_result(msg)
+            self._announce(msg)
+        elif kind == "warning":
+            self._notice(ev["message"])
+        elif kind == "error":
+            self._recording = False
+            self._testing_mic = False
+            self.mic_test_btn.setEnabled(True)
+            self._set_status("error", "Erreur", ev["message"])
+            if ev.get("fatal"):
+                QMessageBox.critical(
+                    self, "dictap — erreur",
+                    f"{ev['message']}\n\nDétails dans le journal :\n{self.log_path}")
 
-    def _on_lang_change(self, label):
-        if self.dictap and self.is_running:
-            code = LANG_LABELS.get(label, "fr")
-            self.dictap.update_config("language", code)
+    # ------------------------------------------------------------------
+    #  Actions
+    # ------------------------------------------------------------------
+    def _set_pause_button(self, paused):
+        text = "Reprendre" if paused else "Pause"
+        self.pause_btn.setText(text)
+        self.pause_btn.setAccessibleName(text)
 
-    def _on_beep_toggle(self):
-        if self.dictap and self.is_running:
-            self.dictap.update_config("beep_on_record", bool(self.beep_switch.get()))
+    def _on_pause_clicked(self):
+        if self._paused:
+            self.engine.resume()
+        else:
+            self.engine.pause()
 
-    # ---------- Callbacks dictap (threads de fond) ----------
-    def _on_status(self, status, info):
-        # Appelé depuis un thread de fond -> replanifier sur le thread UI
-        self.after(0, lambda: self._set_status(status, info))
+    def _apply(self, **changes):
+        try:
+            self.engine.set_config(**changes)
+        except ValueError as exc:
+            log.warning("Réglage refusé : %s", exc)
+            self._notice(f"Réglage refusé : {exc}")
+        except OSError as exc:
+            log.exception("Enregistrement des réglages impossible")
+            self._notice(f"Impossible d'enregistrer les réglages : {exc}")
 
-    def _on_transcript(self, text):
-        self.after(0, lambda: self._show_transcript(text))
+    def _apply_timings(self):
+        self._apply(hold_threshold_s=round(self.hold_spin.value(), 2),
+                    double_tap_window_s=round(self.tap_spin.value(), 2),
+                    handsfree_max_s=self.max_spin.value() * 60)
 
-    # ---------- Mises à jour UI ----------
-    def _set_status(self, status, info=None):
-        info = info or {}
-        if status == "stopped":
-            self.status_dot.configure(text_color=GRAY)
-            self.status_label.configure(text="À l'arrêt")
-            self.status_hint.configure(text="Clique sur Démarrer pour activer la dictée")
-        elif status == "loading_model":
-            self.status_dot.configure(text_color=YELLOW)
-            self.status_label.configure(text="Chargement…")
-            model = info.get("model", "")
-            self.status_hint.configure(
-                text=f"Téléchargement/chargement du modèle « {model} »\n"
-                     f"(quelques secondes à quelques minutes la 1ʳᵉ fois)",
-            )
-        elif status == "ready":
-            self.status_dot.configure(text_color=GREEN)
-            self.status_label.configure(text="Prêt")
-            self.status_hint.configure(text="Maintiens Verr Maj pour dicter · Relâche pour coller")
-        elif status == "recording":
-            self.status_dot.configure(text_color=RED)
-            self.status_label.configure(text="● Enregistrement…")
-            self.status_hint.configure(text="Parle maintenant. Relâche Verr Maj pour transcrire.")
-        elif status == "transcribing":
-            self.status_dot.configure(text_color=ORANGE)
-            self.status_label.configure(text="Transcription…")
-            dur = info.get("duration", 0)
-            self.status_hint.configure(text=f"Traitement de {dur:.1f} s d'audio…")
-        elif status == "error":
-            self.status_dot.configure(text_color=RED)
-            self.status_label.configure(text="Erreur")
-            self.status_hint.configure(text=info.get("message", "Erreur inconnue"))
+    # --- Micro
+    def _set_mic_result(self, text):
+        self.mic_test_result.setText(text)
+        self.mic_test_result.setVisible(bool(text))
 
-    def _show_transcript(self, text):
-        self.last_transcript = text
-        self.transcript_text.configure(state="normal")
-        self.transcript_text.delete("1.0", "end")
-        self.transcript_text.insert("1.0", text)
-        self.transcript_text.configure(state="disabled")
+    def _fill_mic_combo(self):
+        saved = self.settings["mic_name"]
+        self.mic_combo.blockSignals(True)
+        self.mic_combo.clear()
+        default = audio.default_input_name()
+        self.mic_combo.addItem(
+            f"Micro par défaut de Windows ({default})" if default
+            else "Micro par défaut de Windows", None)
+        try:
+            names = audio.list_input_devices()
+        except Exception:
+            log.exception("Liste des micros impossible")
+            names = []
+        for name in names:
+            self.mic_combo.addItem(name, name)
+        if saved is not None and saved not in names:
+            self.mic_combo.addItem(f"{saved} (introuvable)", saved)
+        idx = self.mic_combo.findData(saved)
+        self.mic_combo.setCurrentIndex(max(0, idx))
+        self.mic_combo.blockSignals(False)
 
-    # ---------- Fermeture ----------
-    def _on_close(self):
-        if self.dictap:
-            self.dictap.stop()
-        self.destroy()
+    def _on_mic_changed(self, index):
+        self._apply(mic_name=self.mic_combo.itemData(index))
+        self._set_mic_result("")
+
+    def _on_mic_refresh(self):
+        if self._recording or self._testing_mic:
+            self._notice("Impossible d'actualiser pendant un enregistrement.")
+            return
+        audio.refresh_devices()
+        self._fill_mic_combo()
+        self._announce(f"{self.mic_combo.count() - 1} micros trouvés")
+
+    def _on_mic_test(self):
+        if self._recording:
+            self._notice("Termine d'abord l'enregistrement en cours.")
+            return
+        self._testing_mic = True
+        self.mic_test_btn.setEnabled(False)
+        self._set_mic_result("Test en cours : parle normalement pendant 3 secondes…")
+        self._announce("Test du micro : parle pendant 3 secondes")
+        self.engine.test_mic(3.0)
+
+    # --- Touche
+    def _update_key_display(self, scan_code, label):
+        self._hotkey_label = label
+        self.key_value.setText(f"{label}  (code {scan_code})")
+        if is_risky_key(scan_code):
+            self.key_warning.setText(
+                "Touche déconseillée : elle sert aussi à taper ou dans des raccourcis.")
+            self.key_warning.show()
+        else:
+            self.key_warning.hide()
+
+    def _on_change_key(self):
+        if self._capturing_key:
+            return
+        self._capturing_key = True
+        self.key_change_btn.setEnabled(False)
+        self.key_value.setText("Appuie sur la nouvelle touche… (Échap pour annuler)")
+        self._announce("Appuie sur la nouvelle touche, ou Échap pour annuler")
+        self.engine.capture_hotkey(10.0)
+
+    # --- Modèle
+    def _update_model_help(self):
+        name = self.model_combo.currentData()
+        size = _size_text(MODEL_SIZE_MB.get(name))
+        approx = "" if name == "small" else " (taille approximative)"
+        self.model_help.setText(f"{MODEL_HELP.get(name, '')} Taille : {size}{approx}. "
+                                "Un modèle absent est téléchargé une seule fois.")
+
+    def _on_model_changed(self, index):
+        self._update_model_help()
+        self._apply(model_size=self.model_combo.itemData(index))
+
+    # --- Historique
+    def _add_history(self, when, text):
+        self.history.insertRow(0)
+        t_item = QTableWidgetItem(when)
+        x_item = QTableWidgetItem(text.replace("\n", " "))
+        x_item.setData(Qt.UserRole, text)
+        x_item.setToolTip(text)
+        self.history.setItem(0, 0, t_item)
+        self.history.setItem(0, 1, x_item)
+        while self.history.rowCount() > self.settings["history_size"]:
+            self.history.removeRow(self.history.rowCount() - 1)
+        if not self.history.selectedItems():
+            self.detail.setPlainText(text)
+
+    def _selected_text(self):
+        rows = self.history.selectionModel().selectedRows()
+        row = rows[0].row() if rows else (0 if self.history.rowCount() else None)
+        if row is None:
+            return None
+        item = self.history.item(row, 1)
+        return item.data(Qt.UserRole) if item else None
+
+    def _on_history_selection(self):
+        text = self._selected_text()
+        self.detail.setPlainText(text or "")
+
+    def _copy_selected(self):
+        text = self._selected_text()
+        if not text:
+            self._announce("Aucune dictée à copier")
+            return
+        QApplication.clipboard().setText(text)
+        self._announce("Copié dans le presse-papiers")
+
+    # --- Journal
+    def _open_logs(self):
+        try:
+            os.startfile(str(app_data_dir()))
+        except OSError as exc:
+            log.exception("Ouverture du dossier des journaux impossible")
+            self._notice(f"Impossible d'ouvrir le dossier : {exc}")
+
+    # --- Focus : la zone défile pour montrer l'élément qui a le focus
+    def _on_focus_changed(self, _old, new):
+        if new is not None and self.content.isAncestorOf(new):
+            self.scroll.ensureWidgetVisible(new, 20, 20)
+
+    # --- Fermeture
+    def closeEvent(self, event):
+        self._poll_timer.stop()
+        self.engine.shutdown()
+        super().closeEvent(event)
+
+
+# ======================================================================
+#  Démarrage
+# ======================================================================
+def _dark_palette():
+    p = QPalette()
+    p.setColor(QPalette.Window, QColor(BG))
+    p.setColor(QPalette.WindowText, QColor(TEXT))
+    p.setColor(QPalette.Base, QColor(FIELD))
+    p.setColor(QPalette.AlternateBase, QColor(SURFACE))
+    p.setColor(QPalette.Text, QColor(TEXT))
+    p.setColor(QPalette.Button, QColor(BUTTON))
+    p.setColor(QPalette.ButtonText, QColor(TEXT))
+    p.setColor(QPalette.Highlight, QColor(PRIMARY))
+    p.setColor(QPalette.HighlightedText, QColor("#FFFFFF"))
+    p.setColor(QPalette.ToolTipBase, QColor(SURFACE))
+    p.setColor(QPalette.ToolTipText, QColor(TEXT))
+    p.setColor(QPalette.PlaceholderText, QColor(MUTED))
+    p.setColor(QPalette.Disabled, QPalette.ButtonText, QColor("#9A9A9A"))
+    p.setColor(QPalette.Disabled, QPalette.Text, QColor("#9A9A9A"))
+    return p
+
+
+def build_app(argv=None):
+    """Crée l'application Qt et la fenêtre (sans démarrer le moteur)."""
+    log_path = setup_logging()
+    app = QApplication.instance() or QApplication(argv or sys.argv)
+    app.setStyle("Fusion")
+    app.setPalette(_dark_palette())
+    app.setFont(QFont("Segoe UI", 11))
+    app.setStyleSheet(QSS)
+    settings = Settings()
+    problems = settings.load()
+    engine = DictapEngine(settings)
+    window = MainWindow(engine, settings, log_path, problems)
+    return app, window, engine
 
 
 def main():
     try:
-        app = DictapApp()
-        app.mainloop()
-    except Exception as e:
-        # Pas de console en pythonw -> boîte de dialogue d'erreur
+        app, window, engine = build_app()
+        window.show()
+        engine.start()
+        sys.exit(app.exec())
+    except SystemExit:
+        raise
+    except Exception as exc:
+        log.critical("Erreur au démarrage", exc_info=True)
         try:
-            messagebox.showerror(
-                "dictap — erreur",
-                f"{e}\n\nDétails :\n{traceback.format_exc()}",
-            )
+            app = QApplication.instance() or QApplication(sys.argv)
+            QMessageBox.critical(None, "dictap — erreur au démarrage",
+                                 f"{exc}\n\nDétails dans le journal :\n"
+                                 f"{app_data_dir() / 'dictap.log'}")
         except Exception:
-            # En dernier recours, écrire dans un fichier log
-            with open("dictap_erreur.log", "w", encoding="utf-8") as f:
-                f.write(traceback.format_exc())
+            pass
         sys.exit(1)
 
 

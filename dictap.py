@@ -212,7 +212,10 @@ class DictapEngine:
         t0 = time.monotonic()
         try:
             from faster_whisper import WhisperModel
-            model = WhisperModel(name, device="cpu", compute_type="int8")
+            # Modèle en cache : aucune connexion (sinon faster-whisper interroge
+            # huggingface.co à chaque lancement pour vérifier la révision).
+            model = WhisperModel(name, device="cpu", compute_type="int8",
+                                 local_files_only=not downloading)
         except Exception as exc:
             log.exception("Échec du chargement du modèle %s", name)
             if downloading:

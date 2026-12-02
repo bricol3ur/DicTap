@@ -1,8 +1,9 @@
 # Dependances directes de dictap (versions figees, verifiees sous Python 3.14.4).
 # Les dependances indirectes exactes sont dans requirements-lock.txt.
-# La bibliotheque d'interface sera ajoutee une fois le choix ttk / PySide6 fait
-# (tkinter est inclus dans Python).
+# Interface : PySide6 (Qt 6, licence LGPL-3.0 / GPL), choisie pour son
+# exposition UI Automation (lecteurs d'ecran) verifiee le 2026-12-02.
 faster-whisper==1.2.1
+PySide6-Essentials==6.12.1
 keyboard==0.13.5
 sounddevice==0.5.6
 numpy==2.5.2

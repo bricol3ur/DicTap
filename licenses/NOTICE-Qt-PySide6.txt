@@ -1,0 +1,27 @@
+dictap - avis de licence des composants Qt
+==========================================
+
+L'interface de dictap utilise :
+  - Qt 6.12.1               (The Qt Company)
+  - PySide6-Essentials 6.12.1 et shiboken6 6.12.1 (Qt for Python)
+
+Ces composants sont distribues sous licence
+    LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+(expression declaree dans les metadonnees du paquet PySide6-Essentials).
+dictap les utilise sous les termes de la GNU LGPL version 3 :
+  - LGPL-3.0.txt : texte de la GNU Lesser General Public License v3
+  - GPL-3.0.txt  : texte de la GNU General Public License v3, auquel la
+                   LGPL v3 fait reference
+
+Les bibliotheques Qt et PySide6 ne sont pas modifiees. Elles sont liees
+dynamiquement : dans la version executable (PyInstaller, mode --onedir), ce
+sont des fichiers separes (Qt6Core.dll, Qt6Gui.dll, Qt6Widgets.dll,
+pyside6.abi3.dll, shiboken6.abi3.dll, modules .pyd, plugins) situes dans le
+sous-dossier _internal\PySide6 et _internal\shiboken6. Vous pouvez les
+remplacer par une autre version compatible de Qt / PySide6.
+
+Code source de Qt et de Qt for Python :
+  - https://download.qt.io/official_releases/
+  - https://code.qt.io/
+
+Ce fichier n'est pas un avis juridique.

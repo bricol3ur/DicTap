@@ -1,259 +1,131 @@
-# dictap — Dictée push-to-talk locale pour Windows
+# dictap — dictée locale pour Windows
 
-Maintiens **Verr Maj (Caps Lock)** pour enregistrer, relâche pour coller le texte
-transcrit dans n'importe quel champ de saisie. Whisper tourne 100 % en local sur
-ta machine : **rien n'est envoyé vers un serveur**, c'est gratuit et illimité.
+Maintiens **Verr Maj** pour parler, relâche : le texte est transcrit puis collé
+dans l'application active. La transcription (Whisper, via faster-whisper) tourne
+**entièrement sur ton PC** : ni l'audio ni le texte ne sont envoyés.
 
-Une petite **interface graphique** sombre et épurée pilote tout : statut en
-temps réel, bouton Démarrer/Arrêter, dernière transcription visible, réglages
-rapides (modèle, langue, bip).
+## Gestes
 
-Pendant l'exécution, le comportement par défaut de Verr Maj (bascule majuscules)
-est **désactivé** : la touche sert uniquement à dicter. À l'arrêt du script,
-elle retrouve son rôle normal. Pour taper en majuscules, utilise Shift.
+| Geste | Effet |
+|---|---|
+| **Maintenir** la touche (≥ 0,20 s) | Enregistre tant que la touche est enfoncée, transcrit au relâchement |
+| **Double appui** (deux appuis courts en < 0,35 s) | Mode **mains libres** : enregistre sans tenir la touche |
+| Un appui pendant le mains libres | Arrête et transcrit |
+| **Échap** pendant un enregistrement | Annule (rien n'est collé) |
+| Appui court isolé, ou autre touche pendant l'armement | Ignoré (appui accidentel) |
+| **Alt+P** dans la fenêtre | Pause / Reprendre |
 
----
+Pendant la pause, la touche retrouve sa fonction normale. Le mode mains libres
+s'arrête tout seul après 10 minutes (réglable).
 
-## Installation rapide (3 étapes)
+La touche est configurable (bouton « Changer la touche… »), utile si une autre
+app (ex. Wispr Flow) utilise déjà Verr Maj. Elle est identifiée par sa position
+physique (scan code), donc indépendante de la langue du clavier.
 
-### Étape 1 — Récupérer le dossier
+## Installation
 
-Télécharge `dictap.zip` et extrais-le où tu veux (Bureau, Documents…).
-Tu obtiens un dossier `dictap/` contenant tous les fichiers.
+Pré-requis : Windows 10/11, **Python 3.14** installé avec le lanceur `py`
+(https://www.python.org/downloads/windows/), un micro.
 
-### Étape 2 — Installer Python + les dépendances
+1. Double-clique sur **`installer.bat`**. Il crée un environnement virtuel
+   `.venv` dans le dossier du projet et y installe les dépendances
+   (versions exactes : `requirements-lock.txt`). Rien n'est installé dans le
+   Python global. Une connexion Internet est nécessaire.
+2. Double-clique sur **`lancer.bat`**. La dictée s'active automatiquement dès
+   que le modèle est chargé (statut « Prêt »).
 
-1. Installe **Python 3.10+** depuis https://www.python.org/downloads/windows/
-   ⚠ Pendant l'installation, coche **« Add Python to PATH »**.
-2. Dans le dossier `dictap/`, **double-clique sur `installer.bat`**.
-   Il installe toutes les dépendances (faster-whisper, customtkinter, etc.).
+Au premier lancement d'un modèle absent, celui-ci est téléchargé une seule fois
+dans `%USERPROFILE%\.cache\huggingface\hub` (« small » : 484 Mo). Ensuite, dictap
+ne se connecte plus à Internet.
 
-### Étape 3 — Lancer
+## Interface
 
-**Double-clique sur `lancer.bat`** → la fenêtre `dictap` s'ouvre.
+- **Statut** : chargement, prêt, écoute, transcription, pause, erreur (texte +
+  symbole + couleur), recopié dans le titre de la fenêtre. Jauge du micro pendant
+  l'enregistrement. Bouton Pause / Reprendre.
+- **Dernières dictées** : heure + texte, en mémoire seulement (effacées à la
+  fermeture). Entrée, Ctrl+C ou le bouton « Copier » copie la dictée sélectionnée.
+- **Réglages** (mémorisés) : micro + « Tester le micro (3 s) », touche de dictée,
+  neutralisation de la touche, modèle, langue, bip, restauration du
+  presse-papiers, délais, bouton « Ouvrir le dossier des journaux ».
 
-Au premier lancement, le modèle Whisper (~488 Mo pour `small`) se télécharge
-**une seule fois** puis est mis en cache. La fenêtre affiche « Chargement… »
-pendant ce téléchargement.
+### Choisir le modèle
 
----
-
-## Générer un exécutable `.exe` (sans Python)
-
-Si tu veux un seul fichier `dictap.exe` que tu peux copier/coller sur une clé USB
-et lancer sans avoir Python installé :
-
-1. Fais d'abord l'**Installation rapide** ci-dessus (étapes 1, 2, 3).
-2. Dans le dossier `dictap/`, **double-clique sur `build_exe.bat`**.
-   Il installe PyInstaller puis construit l'exécutable (1-3 minutes).
-3. Récupère `dist/dictap.exe` — c'est ton exécutable standalone.
-
-Tu peux alors :
-- Copier `dictap.exe` où tu veux (Bureau, dossier de démarrage, etc.).
-- Supprimer le reste du dossier si tu n'en as plus besoin.
-- Le modèle Whisper sera téléchargé au premier lancement de `dictap.exe`
-  (dans `C:\Users\<toi>\.cache\huggingface\`).
-
-Note : le `.exe` fait ~150-200 Mo car il contient Python + toutes les libs.
-
----
-
-## Pourquoi il n'y a pas d'URL
-
-dictap est une **application desktop**, pas un site web. Il te faut soit Python
-+ `lancer.bat`, soit le `.exe`. Un navigateur ne peut pas capturer le micro en
-background ni intercepter Verr Maj au niveau système.
-
----
-
-## En cas de problème
-
-- **`lancer.bat` ne fait rien** : utilise `lancer_debug.bat` à la place, qui
-  garde la console visible pour voir l'erreur.
-- **« ModuleNotFoundError »** : relance `installer.bat`.
-- **« pyinstaller » non reconnu** : le `build_exe.bat` l'installe
-  automatiquement, mais si ça échoue, lance `pip install pyinstaller` à la main
-  puis relance `build_exe.bat`.
-- **L'antivirus bloque `dictap.exe`** : c'est un faux positif fréquent avec
-  PyInstaller. Ajoute une exception ou utilise plutôt `lancer.bat`.
-
-## 1. Pré-requis
-
-- **Python 3.10 ou plus récent** (3.11 / 3.12 OK)
-- ~500 Mo d'espace disque (modèle Whisper)
-- Un micro qui fonctionne
-
-## 2. Installation (détails)
-
-```cmd
-pip install -r requirements.txt
-```
-
-Cela installe :
-- `faster-whisper` — moteur Whisper optimisé (CPU ou GPU)
-- `keyboard` — blocage système de Verr Maj + simulation Ctrl+V
-- `sounddevice` — capture du micro
-- `numpy` — gestion des buffers audio
-- `pyperclip` — presse-papiers
-- `customtkinter` — interface graphique moderne (sombre)
-
-## 3. Lancement
-
-### Interface graphique (recommandé)
-
-- **Double-clic** sur `lancer.bat` → la fenêtre `dictap` s'ouvre, sans console.
-- Ou en console : `python interface.py`
-
-En cas de problème, utilise `lancer_debug.bat` qui garde la console visible
-pour voir les erreurs.
-
-### En ligne de commande (sans GUI)
-
-```cmd
-python dictap.py
-```
-
-Au premier lancement, le modèle Whisper (~488 Mo pour `small`) se télécharge
-**une seule fois** puis est mis en cache pour les prochaines fois. La fenêtre
-affichera « Chargement… » pendant ce téléchargement.
-
-## 4. Utilisation
-
-1. Dans la fenêtre dictap, clique sur **Démarrer la dictée** (le point passe au
-   vert « Prêt » une fois le modèle chargé).
-2. Place le curseur dans n'importe quel champ (Word, navigateur, mail, Slack…).
-3. **Maintiens Verr Maj** enfoncée pendant ~0,15 s → un bip aigu signale le début.
-4. Parle normalement.
-5. **Relâche Verr Maj** → bip grave, puis le texte est collé dans le champ focalisé.
-
-Tu peux **réduire la fenêtre** pendant la dictée : les raccourcis clavier
-continuent de fonctionner globalement. La fenêtre sert juste de tableau de bord
-pour afficher le statut et la dernière transcription.
-
-Si tu appuies sur une autre touche pendant la phase d'armement (les 0,15 premières
-secondes), la dictée est annulée : c'était un appui accidentel sur Verr Maj.
-
-Pour **arrêter** : clique sur « Arrêter » dans la fenêtre, ou ferme-la. Verr Maj
-retrouve alors immédiatement son comportement normal (bascule majuscules).
-
-## 5. Configuration
-
-### Via l'interface graphique
-
-Les réglages suivants sont modifiables directement dans la fenêtre :
-
-- **Modèle** : `tiny`, `base`, `small`, `medium`, `large-v3`. Le changement
-  recharge le modèle en arrière-plan (la fenêtre affiche « Chargement… »).
-- **Langue** : Français, Anglais, Espagnol, Allemand, Italien, Portugais, Auto.
-- **Bip sonore** : active/désactive les bips début/fin.
-
-### Via le code (`dictap.py`, dictionnaire `DEFAULT_CONFIG`)
-
-Pour les réglages avancés (touche, seuil, device GPU…), édite `dictap.py` en
-haut du fichier, section `DEFAULT_CONFIG` :
-
-| Clé | Défaut | À quoi ça sert |
+| Modèle | Taille | Usage |
 |---|---|---|
-| `hotkey` | `'caps lock'` | Touche de déclenchement. Ex : `'shift'`, `'alt'`, `'f8'`. |
-| `suppress_hotkey` | `True` | Si `False`, la touche conserve aussi son comportement normal. |
-| `hold_threshold` | `0.15` | Délai d'armement en secondes. |
-| `model_size` | `"small"` | `"base"` plus léger, `"medium"` meilleure qualité FR, `"large-v3"` top mais lent. |
-| `language` | `"fr"` | `None` pour détection auto, ou `"en"`, `"es"`, etc. |
-| `device` | `"cpu"` | `"cuda"` si tu as un GPU NVIDIA (transcription ~10× plus rapide). |
-| `compute_type` | `"int8"` | `"float16"` si tu utilises CUDA. |
-| `beep_on_record` | `True` | `False` pour couper les bips. |
+| tiny | ~75 Mo | très rapide, précision faible |
+| base | ~145 Mo | rapide, phrases simples |
+| **small** | 484 Mo | bon compromis (défaut) |
+| medium | ~1,5 Go | nettement meilleur en français, plus lent |
+| large-v3 | ~3,1 Go | le plus précis, le plus lent |
 
-## 6. Astuces
+(Tailles approximatives sauf « small », mesurée.)
 
-- **Qualité française** : si tu trouves le `small` moyen sur le français, passe à
-  `medium` dans le menu déroulant. C'est plus lent sur CPU mais nettement meilleur.
-- **GPU NVIDIA** : édite `dictap.py` et mets `"device": "cuda"` et
-  `"compute_type": "float16"` dans `DEFAULT_CONFIG`. Sur un RTX 3060+, la
-  transcription devient quasi instantanée.
-- **Démarrage au boot** : crée un raccourci vers `lancer.bat` et place-le dans
-  `shell:startup` (Win+R → `shell:startup`).
-- **Fenêtre toujours visible** : tu peux réduire la fenêtre dictap, les
-  raccourcis clavier continuent de marcher dans toutes tes apps. La fenêtre
-  sert juste de tableau de bord.
+### Accessibilité
 
-## 7. Dépannage
+- Tout se fait au clavier : Tab / Maj+Tab, Entrée, Espace, flèches ; focus
+  visible (bordure jaune clair) ; raccourcis Alt+M (micro), Alt+D (modèle),
+  Alt+L (langue), Alt+P (pause).
+- Les commandes sont exposées aux lecteurs d'écran (UI Automation) avec un rôle
+  et un nom (vérifié par lecture UI Automation) ; les changements de statut sont
+  envoyés au lecteur d'écran sous forme d'annonces (lecture par NVDA à confirmer).
+- Contrastes WCAG AA (texte ≥ 4,5:1, bordures et focus ≥ 3:1).
+- La fenêtre s'adapte à l'écran et défile si besoin (zoom Windows 125-150 %).
 
-- **« ModuleNotFoundError »** : tu as oublié `pip install -r requirements.txt`,
-  ou Python n'est pas dans le PATH.
-- **La fenêtre ne s'ouvre pas** : utilise `lancer_debug.bat` à la place pour
-  voir l'erreur dans la console. Une boîte de dialogue d'erreur devrait aussi
-  apparaître automatiquement.
-- **Pas de bip / pas de son** : `winsound` ne fonctionne qu'en console Windows
-  classique. Inoffensif, l'app marche quand même.
-- **Le collage ne se fait pas** : vérifie que le champ cible accepte le collage
-  (Ctrl+V). Certaines apps (jeux, terminal admin) bloquent la simulation
-  clavier ; dans ce cas le texte reste dans le presse-papiers, fais Ctrl+V
-  manuellement.
-- **L'app ne capte pas les touches dans une fenêtre administrateur** :
-  relance `lancer.bat` en tant qu'administrateur (clic droit → Exécuter en tant
-  qu'administrateur). La bibliothèque `keyboard` ne peut pas écouter une fenêtre
-  élevée depuis un processus non élevé (sécurité Windows).
-- **Verr Maj reste bloqué en majuscules après arrêt brutal** : si tu fermes la
-  fenêtre brutalement (Task Manager), le hook n'a pas le temps de se désinstaller.
-  Appuie une fois sur Verr Maj pour remettre l'état à zéro.
-- **Conflit avec une autre app** : si tu utilises aussi Wispr Flow, Superwhisper
-  ou autre chose qui écoute Verr Maj, désactive-les.
+La palette actuelle est **provisoire**.
 
-## 8. Limites connues
+## Fichiers de données
 
-- **Verr Maj est neutralisé tant que dictap tourne** : tu ne peux plus taper en
-  majuscules avec Verr Maj. Utilise Shift. Si ça te gêne, mets
-  `"suppress_hotkey": False` dans `DEFAULT_CONFIG` (mais alors chaque dictée
-  basculera aussi l'état majuscules — peu recommandé).
-- Aucune reformulation LLM : le texte est la **transcription brute** de Whisper,
-  sans reformulation style « email pro » ni ponctuation retravaillée. C'est le
-  compromis du 100 % local. Pour ajouter un LLM local de raffinement, voir la
-  section « Pour aller plus loin » ci-dessous.
+Dans `%LOCALAPPDATA%\dictap\` :
+- `config.json` : réglages ;
+- `dictap.log` : journal (rotation 1 Mo × 3). **Le texte dicté n'y est jamais
+  écrit**, seulement des durées, longueurs et états.
 
-## 9. Pour aller plus loin (reformulation LLM locale)
+## Presse-papiers
 
-Si tu veux reproduire la « magie » de Flow (texte propre, ponctuation, ton) en
-restant local :
+Pour coller, dictap place le texte dans le presse-papiers puis envoie Ctrl+V.
+Par défaut, l'ancien contenu **texte** est ensuite restauré (désactivable).
+Un contenu non textuel (image, fichiers) ne peut pas être restauré.
 
-1. Installe **Ollama** (https://ollama.com) puis :
-   ```cmd
-   ollama pull llama3.1:8b
-   ```
-2. Ajoute à `dictap.py` après la transcription, avant le collage :
-   ```python
-   import requests
-   resp = requests.post(
-       "http://localhost:11434/api/generate",
-       json={
-           "model": "llama3.1:8b",
-           "prompt": (
-               "Reformule ce qui suit en français, corrige la ponctuation, "
-               "les fautes, et les hésitations, sans changer le sens. "
-               "Réponds uniquement avec le texte corrigé.\n\n" + text
-           ),
-           "stream": False,
-       },
-       timeout=15,
-   )
-   text = resp.json()["response"].strip() or text
-   ```
-3. Ajoute `requests` à `requirements.txt`.
+## Dépannage
 
-Tu obtiens alors un mini-Flow local et gratuit.
+- **Rien ne se passe** : lance `lancer_debug.bat` (console visible) et ouvre le
+  journal (bouton « Ouvrir le dossier des journaux »).
+- **Le micro ne capte rien** : « Tester le micro (3 s) » en parlant ; vérifie
+  Paramètres Windows > Confidentialité > Microphone.
+- **Pas de collage dans une app lancée en administrateur** : Windows empêche une
+  app normale d'envoyer des touches à une app élevée. Lance dictap en
+  administrateur, ou colle à la main (le texte est dans le presse-papiers).
+- **Conflit avec une autre app sur Verr Maj** : change la touche dans les réglages.
+- Mode console sans interface : `.venv\Scripts\python.exe dictap.py`.
 
----
+## Développement
 
-## Liste des fichiers
+- Tests : `.venv\Scripts\python.exe -m unittest discover -s tests -v`
+- Architecture : le moteur (`dictap.py`) ne dépend d'aucune bibliothèque
+  graphique ; l'interface lit sa file d'événements.
 
 | Fichier | Rôle |
 |---|---|
-| [dictap.py](dictap.py) | Moteur de dictée (peut s'utiliser seul en CLI) |
-| [interface.py](interface.py) | Interface graphique CustomTkinter |
-| [requirements.txt](requirements.txt) | Dépendances Python |
-| [installer.bat](installer.bat) | Installe les dépendances (double-clic) |
-| [lancer.bat](lancer.bat) | Lance la GUI sans console (double-clic) |
-| [lancer_debug.bat](lancer_debug.bat) | Lance la GUI avec console (pour dépanner) |
-| [build_exe.bat](build_exe.bat) | Génère `dist/dictap.exe` standalone |
-| [dictap.ico](dictap.ico) | Icône de l'application |
-| [aperçu.png](aperçu.png) | Aperçu visuel de l'interface |
-| [README.md](README.md) | Ce fichier |
+| `interface.py` | Interface PySide6 (Qt 6) |
+| `dictap.py` | Moteur : touche, micro, transcription, collage |
+| `hotkey.py` | Automate des gestes + hook clavier par scan code |
+| `audio.py` | Micros, enregistrement, niveau, test |
+| `settings.py` | Réglages (`config.json`) |
+| `logsetup.py` | Journal (`dictap.log`) |
+| `tests/` | Tests unitaires |
+| `installer.bat` / `lancer.bat` / `lancer_debug.bat` | Installation et lancement |
+| `build_exe.bat` | Génère `dist\dictap\` (mode dossier, non testé) |
+| `licenses/` | Textes LGPL/GPL v3 et avis Qt / PySide6 |
+
+## Exécutable
+
+`build_exe.bat` génère `dist\dictap\dictap.exe` en mode **dossier** (`--onedir`) :
+les DLL Qt restent des fichiers séparés et remplaçables, comme le demande la
+licence LGPL v3 de Qt / PySide6. Distribue le dossier entier, qui contient
+`licenses\`. Cette génération n'a pas encore été testée.
+
+## Licences
+
+- Qt 6 / PySide6 : LGPL-3.0 (voir `licenses/`).
+- faster-whisper, CTranslate2 et les autres dépendances : voir leurs paquets.

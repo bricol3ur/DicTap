@@ -1,12 +1,14 @@
 @echo off
-REM build_exe.bat - genere dist\dictap.exe (sans Python a installer).
+REM build_exe.bat - genere le dossier dist\dictap\ (dictap.exe + bibliotheques).
+REM Mode --onedir (et non --onefile) : les DLL Qt restent des fichiers separes
+REM et remplacables, comme le demande la licence LGPL v3 de Qt / PySide6.
 REM Pre-requis : avoir lance installer.bat. PyInstaller est installe dans .venv.
-REM NON TESTE depuis la refonte : a valider une fois l'interface terminee.
+REM NON TESTE depuis la refonte.
 setlocal
 cd /d "%~dp0"
 
 echo ============================================
-echo   dictap - generation de l'executable .exe
+echo   dictap - generation de l'executable
 echo ============================================
 echo.
 
@@ -28,10 +30,10 @@ if exist build rmdir /s /q build
 if exist dist rmdir /s /q dist
 
 echo.
-echo Generation de l'executable (1 a 3 minutes)...
+echo Generation (1 a 3 minutes)...
 echo.
 
-".venv\Scripts\python.exe" -m PyInstaller --noconfirm --noconsole --onefile ^
+".venv\Scripts\python.exe" -m PyInstaller --noconfirm --noconsole --onedir ^
     --name "dictap" ^
     --icon "dictap.ico" ^
     --add-data "dictap.ico;." ^
@@ -43,8 +45,15 @@ echo.
 if errorlevel 1 goto :echec
 
 echo.
+echo Copie des textes de licence...
+xcopy /e /i /y "licenses" "dist\dictap\licenses" >nul
+if errorlevel 1 goto :echec
+
+echo.
 echo ============================================
-echo   Succes : dist\dictap.exe
+echo   Succes : dist\dictap\dictap.exe
+echo   Distribue le dossier dist\dictap\ en entier
+echo   (il contient le sous-dossier licenses\).
 echo   Le modele Whisper sera telecharge au premier lancement
 echo   dans %USERPROFILE%\.cache\huggingface\
 echo ============================================
