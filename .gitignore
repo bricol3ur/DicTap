@@ -1,0 +1,14 @@
+# Environnement virtuel
+.venv/
+
+# Cache Python
+__pycache__/
+*.pyc
+
+# Builds PyInstaller
+dist/
+build/
+*.spec
+
+# Journaux
+*.log

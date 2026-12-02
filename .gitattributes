@@ -1,0 +1,7 @@
+# Les .bat doivent garder des fins de ligne Windows (CRLF) pour cmd.exe
+*.bat text eol=crlf
+
+# Fichiers binaires : jamais de conversion
+*.png binary
+*.ico binary
+*.zip binary
