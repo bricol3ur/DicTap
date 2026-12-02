@@ -1,326 +1,507 @@
 """
-dictap.py - moteur de dictée push-to-talk 100 % locale (Windows).
+dictap.py - moteur de dictée 100 % locale (Windows). Aucune dépendance graphique.
 
-Architecture :
-  - Dictap(config, on_status, on_transcript)
-  - .start()    -> charge le modèle en arrière-plan puis installe les hooks
-                  clavier. Non bloquant.
-  - .stop()     -> désinstalle les hooks. Le modèle reste en mémoire pour un
-                  redémarrage rapide.
-  - .update_config(key, value)  -> met à jour un réglage à chaud. Pour
-                                   "model_size", recharge le modèle en arrière-plan.
-  - .run()      -> mode CLI bloquant (compatible avec l'ancien usage).
+Utilisation par une interface (Tk, Qt, widget flottant...) :
 
-Aucune donnée ne quitte la machine : Whisper tourne en local.
+    engine = DictapEngine(settings)
+    engine.start()                 # charge le modèle puis active la touche
+    ...
+    ev = engine.events.get_nowait()   # dict {"type": ..., ...} à afficher
+    engine.pause() / engine.resume()
+    engine.set_config(model_size="medium")    # ValueError si invalide
+    engine.test_mic() / engine.capture_hotkey()
+    engine.shutdown()
+
+Événements émis dans engine.events (queue.Queue, à lire depuis le thread UI) :
+    loading       model, size_mb, downloading
+    ready         hotkey_label
+    paused
+    recording     mode ("ptt" | "handsfree")
+    level         value (0..1)
+    transcribing  duration
+    transcript    time ("HH:MM:SS"), text
+    cancelled
+    hotkey        scan_code, label          (nouvelle touche capturée)
+    mic_test      peak, rms, ok
+    warning       message
+    error         message, fatal (bool)
+
+Threads :
+    hook clavier  -> file de l'automate (hotkey.py), rend la main tout de suite
+    hotkey-fsm    -> engine._jobs
+    engine-worker -> micro, bips, chargement du modèle, réglages (séquentiel)
+    transcriber   -> transcription + collage (séquentiel, n'empêche pas
+                     de recommencer à enregistrer pendant ce temps)
+
+Confidentialité : le texte dicté n'est jamais écrit dans le journal.
+
+Mode console (débogage) :  .venv\\Scripts\\python.exe dictap.py
 """
 
-import sys
-import time
+import ctypes
+import logging
+import queue
 import threading
-import numpy as np
-import sounddevice as sd
-import keyboard               # blocage système de Verr Maj + simulation Ctrl+V
-from faster_whisper import WhisperModel
-import pyperclip
+import time
 
-# ============================================================
-#  Configuration par défaut
-# ============================================================
-DEFAULT_CONFIG = {
-    "hotkey":          "caps lock",   # Verr Maj
-    "hold_threshold":  0.15,           # s d'armement (Verr Maj n'est pas un modificateur)
-    "suppress_hotkey": True,           # neutralise la bascule majuscules
-    "model_size":      "small",        # tiny | base | small | medium | large-v3
-    "device":          "cpu",          # "cpu" ou "cuda"
-    "compute_type":    "int8",         # "int8" (CPU) | "float16" (GPU)
-    "language":        "fr",           # None pour auto
-    "beam_size":       5,
-    "vad_filter":      True,
-    "min_duration_s":  0.10,
-    "beep_on_record":  True,
-    "paste_delay_s":   0.05,
-    "sample_rate":     16000,
-}
-# ============================================================
+import audio
+from hotkey import Action, HotkeyFSM, HotkeyListener, capture_next_key
+from settings import Settings
+
+log = logging.getLogger("dictap.engine")
+
+# Taille approximative des modèles faster-whisper (dépôts Systran, int8/float16).
+# Seule la taille de « small » a été mesurée sur ce PC (484 Mo).
+MODEL_SIZE_MB = {"tiny": 75, "base": 145, "small": 484, "medium": 1530, "large-v3": 3090}
+
+HOTKEY_KEYS = {"hotkey_scan_code", "suppress_hotkey", "hold_threshold_s",
+               "double_tap_window_s", "handsfree_max_s"}
+
+MIN_DURATION_S = 0.25        # en dessous : appui trop court, rien à transcrire
+PASTE_DELAY_S = 0.05         # laisse le presse-papiers se mettre à jour
+RESTORE_DELAY_S = 0.40       # laisse l'application cible lire le presse-papiers
+
+_CF_UNICODETEXT = 13
 
 
-class Dictap:
-    """Moteur de dictée : écouteur clavier + capture audio + transcription."""
+def _clipboard_has_non_text():
+    """True si le presse-papiers contient quelque chose qui n'est pas du texte."""
+    try:
+        user32 = ctypes.windll.user32
+        return (user32.CountClipboardFormats() > 0
+                and not user32.IsClipboardFormatAvailable(_CF_UNICODETEXT))
+    except Exception:
+        return False
 
-    def __init__(self, config=None, on_status=None, on_transcript=None):
-        self.config = {**DEFAULT_CONFIG, **(config or {})}
-        self.on_status = on_status or (lambda status, info: None)
-        self.on_transcript = on_transcript or (lambda text: None)
 
-        self.model = None
-        self._model_loaded = False
-        self._loading_model = False
-
-        self._hooks = []
-        self._running = False
-        self.hotkey_down_since = None
-        self.recording = False
-        self.cancel = False
-        self.audio_chunks = []
-        self.stream = None
-        self.lock = threading.Lock()
-
-    # ---------- Helpers ----------
-    def _emit(self, status, **info):
-        try:
-            self.on_status(status, info)
-        except Exception:
-            pass
-
-    def _beep(self, freq, dur_ms=80):
-        if not self.config.get("beep_on_record", True):
-            return
+def _beep(freq, dur_ms):
+    """Bip asynchrone (winsound.Beep est bloquant)."""
+    def play():
         try:
             import winsound
             winsound.Beep(int(freq), int(dur_ms))
         except Exception:
-            pass
+            log.debug("Bip impossible", exc_info=True)
+    threading.Thread(target=play, name="beep", daemon=True).start()
 
-    # ---------- Chargement du modèle ----------
-    def _load_model(self):
-        if self._loading_model:
-            return
-        self._loading_model = True
-        self._model_loaded = False
-        cfg = self.config
-        self._emit("loading_model", model=cfg["model_size"])
-        try:
-            self.model = WhisperModel(
-                cfg["model_size"],
-                device=cfg["device"],
-                compute_type=cfg["compute_type"],
-            )
-            self._model_loaded = True
-            self._emit("ready")
-        except Exception as e:
-            self._emit("error", message=f"Modèle : {e}")
-        finally:
-            self._loading_model = False
 
-    # ---------- Cycle de vie ----------
+def _mic_error_message(exc):
+    return ("Micro inaccessible. Vérifie qu'il est branché et autorisé "
+            "(Paramètres Windows > Confidentialité > Microphone). "
+            f"Détail : {exc}")
+
+
+class DictapEngine:
+    """Moteur : touche + micro + transcription + collage."""
+
+    def __init__(self, settings: Settings):
+        self.settings = settings
+        self.events = queue.Queue()
+        self._jobs = queue.Queue()
+        self._tjobs = queue.Queue()
+        self._worker = None
+        self._transcriber = None
+
+        self._model = None
+        self._model_name = None
+        self._listener = None
+        self._paused = False
+        self._recorder = audio.Recorder(on_level=self._on_level)
+        self._rec_mode = None
+        self._busy_transcribing = 0
+        self._busy_lock = threading.Lock()
+
+    # ==================================================================
+    #  API publique (appelable depuis n'importe quel thread)
+    # ==================================================================
     def start(self):
-        """Démarre l'écoute. Non bloquant."""
-        if self._running:
+        if self._worker is not None:
             return
-        self._running = True
-        if not self._model_loaded:
-            threading.Thread(target=self._load_and_install, daemon=True).start()
-        else:
-            self._install_hooks()
-            self._emit("ready")
+        self._worker = threading.Thread(target=self._work_loop, name="engine-worker",
+                                        daemon=True)
+        self._transcriber = threading.Thread(target=self._transcribe_loop,
+                                             name="transcriber", daemon=True)
+        self._worker.start()
+        self._transcriber.start()
+        self._jobs.put(("load_model",))
+        self._jobs.put(("install_hotkey",))
 
-    def _load_and_install(self):
-        self._load_model()
-        if self._model_loaded and self._running:
-            self._install_hooks()
-            self._emit("ready")
+    def pause(self):
+        self._jobs.put(("pause",))
 
-    def _install_hooks(self):
-        hotkey = self.config["hotkey"]
-        suppress = self.config["suppress_hotkey"]
-        try:
-            self._hooks.append(keyboard.hook(self._on_any_key, suppress=False))
-            self._hooks.append(
-                keyboard.hook_key(hotkey, self._on_hotkey_event, suppress=suppress)
-            )
-        except Exception as e:
-            self._emit("error", message=f"Hook clavier : {e}")
+    def resume(self):
+        self._jobs.put(("resume",))
 
-    def stop(self):
-        """Arrête l'écoute. Garde le modèle en mémoire."""
-        if not self._running:
+    @property
+    def paused(self):
+        return self._paused
+
+    def set_config(self, **changes):
+        """Valide et enregistre (ValueError si invalide), puis applique."""
+        self.settings.update(**changes)
+        self._jobs.put(("apply_config", set(changes)))
+
+    def test_mic(self, seconds=3.0):
+        self._jobs.put(("mic_test", seconds))
+
+    def capture_hotkey(self, timeout_s=10.0):
+        """Attend le prochain appui et en fait la nouvelle touche de dictée."""
+        self._jobs.put(("capture_hotkey", timeout_s))
+
+    def shutdown(self, timeout=3.0):
+        if self._worker is None:
             return
-        self._running = False
-        for h in self._hooks:
-            try:
-                keyboard.unhook(h)
-            except Exception:
-                pass
-        self._hooks = []
-        with self.lock:
-            if self.recording:
-                self.recording = False
-                try:
-                    if self.stream is not None:
-                        self.stream.stop()
-                        self.stream.close()
-                        self.stream = None
-                except Exception:
-                    pass
-        self._emit("stopped")
+        self._jobs.put(("shutdown",))
+        self._worker.join(timeout)
+        self._tjobs.put(None)
+        self._transcriber.join(timeout)
+        self._worker = None
+        log.info("Moteur arrêté.")
 
-    # ---------- Événements clavier ----------
-    def _on_hotkey_event(self, event):
-        if event.name != self.config["hotkey"]:
-            return
-        if event.event_type == keyboard.KEY_DOWN:
-            with self.lock:
-                # Ignore les key-repeat Windows
-                if self.hotkey_down_since is None and not self.recording:
-                    self.hotkey_down_since = time.monotonic()
-                    self.cancel = False
-                    threading.Thread(target=self._arm, daemon=True).start()
-        elif event.event_type == keyboard.KEY_UP:
-            with self.lock:
-                if self.recording:
-                    self._stop_recording_and_transcribe()
-                self.hotkey_down_since = None
-                self.cancel = False
+    # ==================================================================
+    #  Émission d'événements
+    # ==================================================================
+    def _emit(self, type_, **data):
+        self.events.put({"type": type_, **data})
 
-    def _on_any_key(self, event):
-        """Hook global : annule l'armement si une autre touche est pressée."""
-        if event.name == self.config["hotkey"]:
-            return
-        if event.event_type != keyboard.KEY_DOWN:
-            return
-        with self.lock:
-            if self.hotkey_down_since is not None and not self.recording:
-                self.cancel = True
+    def _on_level(self, value):
+        # Appelé depuis la callback audio : uniquement une mise en file.
+        self.events.put({"type": "level", "value": value})
 
-    def _arm(self):
-        threshold = self.config["hold_threshold"]
+    def _emit_idle_state(self):
+        if self._model is None:
+            return
+        if self._paused:
+            self._emit("paused")
+        elif not self._recorder.is_active:
+            self._emit("ready", hotkey_label=self.settings["hotkey_label"])
+
+    # ==================================================================
+    #  Thread worker
+    # ==================================================================
+    def _work_loop(self):
+        handlers = {
+            "load_model": self._do_load_model,
+            "install_hotkey": self._do_install_hotkey,
+            "action": self._do_action,
+            "pause": self._do_pause,
+            "resume": self._do_resume,
+            "apply_config": self._do_apply_config,
+            "mic_test": self._do_mic_test,
+            "capture_hotkey": self._do_capture_hotkey,
+        }
         while True:
-            with self.lock:
-                if self.hotkey_down_since is None or self.cancel:
-                    return
-                if time.monotonic() - self.hotkey_down_since >= threshold:
-                    self._start_recording()
-                    return
-            time.sleep(0.02)
+            job = self._jobs.get()
+            name, args = job[0], job[1:]
+            if name == "shutdown":
+                self._do_shutdown()
+                return
+            try:
+                handlers[name](*args)
+            except Exception as exc:
+                log.exception("Erreur pendant la tâche %s", name)
+                self._emit("error", message=f"Erreur interne ({name}) : {exc}", fatal=False)
 
-    # ---------- Audio ----------
-    def _start_recording(self):
-        self.recording = True
-        self.audio_chunks = []
+    # ---------- Modèle ----------
+    def _do_load_model(self):
+        name = self.settings["model_size"]
+        downloading = not self._model_is_cached(name)
+        self._emit("loading", model=name, size_mb=MODEL_SIZE_MB.get(name),
+                   downloading=downloading)
+        log.info("Chargement du modèle %s (en cache : %s)", name, not downloading)
+        t0 = time.monotonic()
         try:
-            self.stream = sd.InputStream(
-                samplerate=self.config["sample_rate"],
-                channels=1,
-                dtype='float32',
-                callback=self._audio_cb,
-                blocksize=1024,
-            )
-            self.stream.start()
-            self._beep(880, 80)
-            self._emit("recording")
-        except Exception as e:
-            self._emit("error", message=f"Micro : {e}")
-            self.recording = False
+            from faster_whisper import WhisperModel
+            model = WhisperModel(name, device="cpu", compute_type="int8")
+        except Exception as exc:
+            log.exception("Échec du chargement du modèle %s", name)
+            if downloading:
+                msg = (f"Impossible de télécharger le modèle « {name} ». "
+                       "Une connexion Internet est nécessaire la première fois.")
+            else:
+                msg = f"Impossible de charger le modèle « {name} » : {exc}"
+            self._emit("error", message=msg, fatal=True)
+            return
+        self._model, self._model_name = model, name
+        log.info("Modèle %s chargé en %.1f s", name, time.monotonic() - t0)
+        self._emit_idle_state()
 
-    def _audio_cb(self, indata, frames, time_info, status):
-        self.audio_chunks.append(indata.copy())
-
-    def _stop_recording_and_transcribe(self):
-        self.recording = False
+    @staticmethod
+    def _model_is_cached(name):
         try:
-            if self.stream is not None:
-                self.stream.stop()
-                self.stream.close()
-                self.stream = None
+            from faster_whisper.utils import download_model
+            download_model(name, local_files_only=True)
+            return True
         except Exception:
-            pass
-        self._beep(660, 60)
-        chunks = self.audio_chunks
-        self.audio_chunks = []
-        threading.Thread(
-            target=self._transcribe_and_paste,
-            args=(chunks,),
-            daemon=True,
-        ).start()
+            return False
 
-    def _transcribe_and_paste(self, chunks):
-        if not chunks:
-            self._emit("ready")
+    # ---------- Touche ----------
+    def _do_install_hotkey(self):
+        if self._listener is not None or self._paused:
             return
-        audio = np.concatenate(chunks).flatten()
-        duration = len(audio) / self.config["sample_rate"]
-        if duration < self.config["min_duration_s"]:
-            self._emit("ready")
+        s = self.settings
+        fsm = HotkeyFSM(s["hold_threshold_s"], s["double_tap_window_s"], s["handsfree_max_s"])
+        listener = HotkeyListener(s["hotkey_scan_code"], s["suppress_hotkey"], fsm,
+                                  on_action=lambda a: self._jobs.put(("action", a)))
+        try:
+            listener.start()
+        except Exception as exc:
+            log.exception("Installation du hook clavier impossible")
+            self._emit("error", message=f"Impossible d'écouter le clavier : {exc}", fatal=True)
             return
+        self._listener = listener
+        self._emit_idle_state()
+
+    def _remove_hotkey(self):
+        if self._listener is not None:
+            self._listener.stop()
+            self._listener = None
+
+    # ---------- Actions de l'automate ----------
+    def _do_action(self, action):
+        if action in (Action.START_PTT, Action.START_HANDSFREE):
+            self._start_recording("ptt" if action == Action.START_PTT else "handsfree")
+        elif action == Action.STOP:
+            self._stop_recording()
+        elif action == Action.CANCEL:
+            self._cancel_recording()
+
+    def _start_recording(self, mode):
+        if self._paused or self._recorder.is_active:
+            return
+        if self._model is None:
+            self._emit("warning", message="Le modèle n'est pas encore prêt.")
+            return
+        mic_name = self.settings["mic_name"]
+        try:
+            device = audio.resolve_device(mic_name)
+        except audio.MicNotFound:
+            log.warning("Micro mémorisé introuvable, micro par défaut utilisé.")
+            self._emit("warning", message=f"Micro « {mic_name} » introuvable : "
+                                          "micro par défaut utilisé.")
+            device = None
+        try:
+            self._recorder.start(device)
+        except Exception as exc:
+            log.exception("Ouverture du micro impossible")
+            self._emit("error", message=_mic_error_message(exc), fatal=False)
+            return
+        self._rec_mode = mode
+        if self.settings["beep"]:
+            _beep(880, 80)
+        log.info("Enregistrement démarré (%s)", mode)
+        self._emit("recording", mode=mode)
+
+    def _stop_recording(self):
+        if not self._recorder.is_active:
+            return
+        samples = self._recorder.stop()
+        if self.settings["beep"]:
+            _beep(660, 60)
+        duration = samples.size / audio.SAMPLE_RATE
+        log.info("Enregistrement terminé (%s, %.1f s, pic %.3f)",
+                 self._rec_mode, duration, self._recorder.peak)
+        self._rec_mode = None
+        if duration < MIN_DURATION_S:
+            self._emit_idle_state()
+            return
+        with self._busy_lock:
+            self._busy_transcribing += 1
+        self._tjobs.put((samples, self._model, self.settings["language"]))
+
+    def _cancel_recording(self):
+        if not self._recorder.is_active:
+            return
+        self._recorder.abort()
+        self._rec_mode = None
+        if self.settings["beep"]:
+            _beep(330, 120)
+        log.info("Enregistrement annulé")
+        self._emit("cancelled")
+        self._emit_idle_state()
+
+    # ---------- Pause ----------
+    def _do_pause(self):
+        if self._paused:
+            return
+        self._paused = True
+        self._remove_hotkey()          # la touche retrouve sa fonction normale
+        self._cancel_recording()
+        log.info("Pause")
+        self._emit("paused")
+
+    def _do_resume(self):
+        if not self._paused:
+            return
+        self._paused = False
+        log.info("Reprise")
+        self._do_install_hotkey()
+
+    # ---------- Réglages ----------
+    def _do_apply_config(self, keys):
+        if keys & HOTKEY_KEYS and self._listener is not None:
+            self._cancel_recording()
+            self._remove_hotkey()
+            self._do_install_hotkey()
+        if "model_size" in keys and self.settings["model_size"] != self._model_name:
+            self._do_load_model()
+        if "mic_name" in keys:
+            log.info("Micro sélectionné : %s", self.settings["mic_name"] or "défaut Windows")
+
+    # ---------- Test du micro ----------
+    def _do_mic_test(self, seconds):
+        if self._recorder.is_active:
+            self._emit("warning", message="Test impossible pendant un enregistrement.")
+            return
+        mic_name = self.settings["mic_name"]
+        try:
+            device = audio.resolve_device(mic_name)
+        except audio.MicNotFound:
+            self._emit("warning", message=f"Micro « {mic_name} » introuvable : "
+                                          "test sur le micro par défaut.")
+            device = None
+        try:
+            peak, rms = audio.mic_test(device, seconds, on_level=self._on_level)
+        except Exception as exc:
+            log.exception("Test du micro impossible")
+            self._emit("error", message=_mic_error_message(exc), fatal=False)
+            return
+        ok = peak >= 0.02
+        log.info("Test micro : pic %.3f, RMS %.4f -> %s", peak, rms, "OK" if ok else "faible")
+        self._emit("mic_test", peak=peak, rms=rms, ok=ok)
+
+    # ---------- Changement de touche ----------
+    def _do_capture_hotkey(self, timeout_s):
+        was_listening = self._listener is not None
+        self._cancel_recording()
+        self._remove_hotkey()
+        try:
+            result = capture_next_key(timeout_s)
+        except Exception as exc:
+            log.exception("Capture de touche impossible")
+            self._emit("error", message=f"Capture de touche impossible : {exc}", fatal=False)
+            result = None
+        if result is not None:
+            scan, label = result
+            self.settings.update(hotkey_scan_code=scan, hotkey_label=label)
+            log.info("Nouvelle touche de dictée : %s (scan code %d)", label, scan)
+            self._emit("hotkey", scan_code=scan, label=label)
+        else:
+            self._emit("hotkey", scan_code=self.settings["hotkey_scan_code"],
+                       label=self.settings["hotkey_label"])
+        if was_listening and not self._paused:
+            self._do_install_hotkey()
+
+    # ---------- Arrêt ----------
+    def _do_shutdown(self):
+        self._remove_hotkey()
+        self._recorder.abort()
+
+    # ==================================================================
+    #  Thread de transcription
+    # ==================================================================
+    def _transcribe_loop(self):
+        while True:
+            job = self._tjobs.get()
+            if job is None:
+                return
+            try:
+                self._transcribe_and_paste(*job)
+            except Exception as exc:
+                log.exception("Erreur de transcription")
+                self._emit("error", message=f"Transcription impossible : {exc}", fatal=False)
+            finally:
+                with self._busy_lock:
+                    self._busy_transcribing -= 1
+                    idle = self._busy_transcribing == 0
+                if idle:
+                    self._emit_idle_state()
+
+    def _transcribe_and_paste(self, samples, model, language):
+        duration = samples.size / audio.SAMPLE_RATE
         self._emit("transcribing", duration=duration)
+        t0 = time.monotonic()
+        segments, _info = model.transcribe(samples, language=language,
+                                           beam_size=5, vad_filter=True)
+        text = " ".join(s.text.strip() for s in segments).strip()
+        log.info("Transcription : %.1f s d'audio en %.1f s, %d caractères",
+                 duration, time.monotonic() - t0, len(text))
+        if not text:
+            self._emit("warning", message="Rien n'a été compris (silence ?).")
+            return
+        self._emit("transcript", time=time.strftime("%H:%M:%S"), text=text)
+        self._paste(text)
+
+    def _paste(self, text):
+        import keyboard
+        import pyperclip
+
+        restore = self.settings["restore_clipboard"]
+        previous = None
+        if restore:
+            if _clipboard_has_non_text():
+                log.info("Presse-papiers non textuel (image, fichiers...) : "
+                         "il ne pourra pas être restauré.")
+            else:
+                try:
+                    previous = pyperclip.paste()
+                except Exception:
+                    log.exception("Lecture du presse-papiers impossible")
+
+        pyperclip.copy(text)
+        time.sleep(PASTE_DELAY_S)
         try:
-            segments, _ = self.model.transcribe(
-                audio,
-                language=self.config["language"],
-                beam_size=self.config["beam_size"],
-                vad_filter=self.config["vad_filter"],
-            )
-            text = " ".join(s.text.strip() for s in segments).strip()
-        except Exception as e:
-            self._emit("error", message=f"Transcription : {e}")
+            keyboard.send("ctrl+v")
+        except Exception:
+            log.exception("Envoi de Ctrl+V impossible")
+            self._emit("warning", message="Collage automatique impossible : "
+                                          "le texte est dans le presse-papiers (Ctrl+V).")
             return
 
-        if text:
+        if previous:
+            time.sleep(RESTORE_DELAY_S)
             try:
-                self.on_transcript(text)
+                # On ne restaure pas si l'utilisateur a copié autre chose entre-temps.
+                if pyperclip.paste() == text:
+                    pyperclip.copy(previous)
             except Exception:
-                pass
+                log.exception("Restauration du presse-papiers impossible")
+
+
+# ======================================================================
+#  Mode console (débogage, sans interface)
+# ======================================================================
+def main():
+    from logsetup import setup_logging
+
+    log_path = setup_logging()
+    settings = Settings()
+    settings.load()
+    engine = DictapEngine(settings)
+    engine.start()
+    label = settings["hotkey_label"]
+    print(f"[dictap] Journal : {log_path}")
+    print(f"[dictap] Maintiens {label} pour parler · double appui = mains libres · "
+          "Échap = annuler · Ctrl+C = quitter", flush=True)
+    try:
+        while True:
             try:
-                pyperclip.copy(text)
-            except Exception:
-                pass
-            time.sleep(self.config["paste_delay_s"])
-            try:
-                keyboard.send('ctrl+v', do_press=True, do_release=True)
-            except Exception:
-                pass
-        self._emit("ready")
-
-    # ---------- Mise à jour à chaud ----------
-    def update_config(self, key, value):
-        old = self.config.get(key)
-        self.config[key] = value
-        if key == "model_size" and old != value:
-            self._model_loaded = False
-            if self._running:
-                # Désinstaller les hooks le temps du rechargement
-                for h in self._hooks:
-                    try:
-                        keyboard.unhook(h)
-                    except Exception:
-                        pass
-                self._hooks = []
-                threading.Thread(target=self._reload_model, daemon=True).start()
-
-    def _reload_model(self):
-        self._load_model()
-        if self._model_loaded and self._running:
-            self._install_hooks()
-            self._emit("ready")
-
-    # ---------- Mode CLI (compatible avec l'ancien usage) ----------
-    def run(self):
-        self.start()
-        try:
-            while True:
-                time.sleep(1)
-        except KeyboardInterrupt:
-            self.stop()
+                ev = engine.events.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            kind = ev["type"]
+            if kind == "level":
+                continue
+            if kind == "transcript":
+                print(f"[dictap] {ev['time']} → {ev['text']}", flush=True)
+            else:
+                details = {k: v for k, v in ev.items() if k != "type"}
+                print(f"[dictap] {kind} {details if details else ''}", flush=True)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        engine.shutdown()
 
 
 if __name__ == "__main__":
-    def _on_status(status, info):
-        if status == "loading_model":
-            print(f"[dictap] Chargement du modèle '{info.get('model')}'...", flush=True)
-        elif status == "ready":
-            print("[dictap] Prêt. Maintiens Verr Maj pour dicter. Ctrl+C pour quitter.",
-                  flush=True)
-        elif status == "recording":
-            print("[dictap] ● Enregistrement…", flush=True)
-        elif status == "transcribing":
-            print(f"[dictap] Transcription de {info.get('duration', 0):.1f}s…",
-                  flush=True)
-        elif status == "error":
-            print(f"[dictap] Erreur : {info.get('message')}", flush=True)
-        elif status == "stopped":
-            print("[dictap] Arrêté.", flush=True)
-
-    def _on_transcript(text):
-        print(f"[dictap] → {text}", flush=True)
-
-    Dictap(on_status=_on_status, on_transcript=_on_transcript).run()
+    main()

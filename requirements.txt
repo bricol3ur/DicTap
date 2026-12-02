@@ -1,6 +1,9 @@
-faster-whisper>=1.0.3
-keyboard>=0.13.5
-sounddevice>=0.4.6
-numpy>=1.24
-pyperclip>=1.8.2
-customtkinter>=5.2.0
+# Dependances directes de dictap (versions figees, verifiees sous Python 3.14.4).
+# Les dependances indirectes exactes sont dans requirements-lock.txt.
+# La bibliotheque d'interface sera ajoutee une fois le choix ttk / PySide6 fait
+# (tkinter est inclus dans Python).
+faster-whisper==1.2.1
+keyboard==0.13.5
+sounddevice==0.5.6
+numpy==2.5.2
+pyperclip==1.11.0

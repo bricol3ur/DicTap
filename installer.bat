@@ -1,43 +1,68 @@
 @echo off
-REM installer.bat - installe les dependances Python de dictap
-REM Double-clique pour executer.
-
+REM installer.bat - cree l'environnement virtuel .venv (Python 3.14)
+REM et y installe les dependances de dictap. Peut etre relance sans risque.
+REM Rien n'est installe dans le Python global.
+setlocal
 cd /d "%~dp0"
 
 echo ============================================
-echo   dictap - installation des dependances
+echo   dictap - installation
 echo ============================================
 echo.
 
-where python >nul 2>nul
+where py >nul 2>nul
 if errorlevel 1 (
-    echo [ERREUR] Python n'est pas installe ou pas dans le PATH.
-    echo.
-    echo Telecharge Python 3.10+ sur https://www.python.org/downloads/windows/
-    echo et during l'installation, COCHE "Add Python to PATH".
-    echo.
-    pause
-    exit /b 1
+    echo [ERREUR] Le lanceur Python "py" est introuvable.
+    echo Installe Python 3.14 depuis https://www.python.org/downloads/windows/
+    goto :echec
 )
 
-echo [1/2] Mise a jour de pip...
-python -m pip install --upgrade pip
+py -3.14 --version >nul 2>nul
+if errorlevel 1 (
+    echo [ERREUR] Python 3.14 est introuvable ^(py -3.14^).
+    echo Installe Python 3.14 depuis https://www.python.org/downloads/windows/
+    goto :echec
+)
+
+if exist ".venv\Scripts\python.exe" (
+    echo [1/4] Environnement virtuel .venv deja present.
+) else (
+    echo [1/4] Creation de l'environnement virtuel .venv...
+    py -3.14 -m venv .venv
+    if errorlevel 1 goto :echec
+)
 
 echo.
-echo [2/2] Installation des dependances...
-pip install -r requirements.txt
+echo [2/4] Mise a jour de pip dans .venv...
+".venv\Scripts\python.exe" -m pip install --upgrade pip
+if errorlevel 1 goto :echec
 
-if errorlevel 1 (
-    echo.
-    echo [ERREUR] Echec de l'installation. Verifie ta connexion internet
-    echo et relance ce script.
-    pause
-    exit /b 1
+echo.
+if exist "requirements-lock.txt" (
+    echo [3/4] Installation des dependances ^(versions exactes : requirements-lock.txt^)...
+    ".venv\Scripts\python.exe" -m pip install -r requirements-lock.txt
+) else (
+    echo [3/4] Installation des dependances ^(requirements.txt^)...
+    ".venv\Scripts\python.exe" -m pip install -r requirements.txt
 )
+if errorlevel 1 goto :echec
+
+echo.
+echo [4/4] Verification...
+".venv\Scripts\python.exe" -c "import faster_whisper, keyboard, sounddevice, numpy, pyperclip; print('Dependances OK')"
+if errorlevel 1 goto :echec
 
 echo.
 echo ============================================
-echo   Installation terminee !
+echo   Installation terminee.
 echo   Double-clique sur lancer.bat pour demarrer.
 echo ============================================
 pause
+exit /b 0
+
+:echec
+echo.
+echo [ERREUR] L'installation a echoue. Lis les messages ci-dessus.
+echo Une connexion Internet est necessaire pour telecharger les dependances.
+pause
+exit /b 1
