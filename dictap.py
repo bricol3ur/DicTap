@@ -48,6 +48,7 @@ Confidentialité :
 Mode console (débogage) :  .venv\\Scripts\\python.exe dictap.py
 """
 
+import contextlib
 import ctypes
 import logging
 import queue
@@ -60,6 +61,7 @@ import numpy as np
 import audio
 import clipboard_win
 import gpu
+import inputwatch
 import models
 from hotkey import Action, HotkeyFSM, HotkeyListener, capture_next_key
 from models import MODEL_SIZE_MB, MEASURED_SIZES  # noqa: F401 (ré-export pour l'interface)
@@ -168,6 +170,11 @@ class DictapEngine:
         # Presse-papiers (rendu différé), créé au premier collage
         self._clipboard = None
 
+        # Espace entre deux dictées : compteur d'activité (touches, clics) et
+        # dernier collage confirmé (cible, compteur, finissait par un blanc)
+        self._watch = None
+        self._last_paste = None
+
         # Statistiques (nombres seulement, jamais de texte)
         # À côté de config.json (même dossier en usage normal, dossier de test en test)
         self.stats = Stats(settings.path.parent / "stats.json")
@@ -188,6 +195,7 @@ class DictapEngine:
                                              name="transcriber", daemon=True)
         self._worker.start()
         self._transcriber.start()
+        self._start_activity_watch()
         self._request_load()
         self._jobs.put(("install_hotkey",))
 
@@ -250,6 +258,9 @@ class DictapEngine:
         self._worker.join(timeout)
         self._tjobs.put(None)
         self._transcriber.join(timeout)
+        if self._watch is not None:
+            self._watch.stop()
+            self._watch = None
         if self._clipboard is not None:
             self._clipboard.close()    # fournit à Windows une dictée promise non lue
             self._clipboard = None
@@ -410,7 +421,19 @@ class DictapEngine:
             self._emit("error", message=f"Impossible d'écouter le clavier : {exc}", fatal=True)
             return
         self._listener = listener
+        if self._watch is not None:
+            self._watch.hotkey_scan = s["hotkey_scan_code"]
         self._emit_idle_state()
+
+    def _start_activity_watch(self):
+        """Sans surveillance (échec d'installation), aucun espace n'est jamais ajouté."""
+        watch = inputwatch.ActivityWatch(self.settings["hotkey_scan_code"])
+        try:
+            watch.start()
+        except Exception:
+            log.exception("Surveillance clavier/souris impossible : pas d'espace automatique")
+            return
+        self._watch = watch
 
     def _remove_hotkey(self):
         if self._listener is not None:
@@ -689,7 +712,7 @@ class DictapEngine:
         if not text:
             self._emit("warning", message="Rien n'a été compris (silence ?).")
             return
-        t_pasted = self._paste(text)
+        t_pasted = self._paste_dictation(text, language)
         release_to_paste = (t_pasted - timings["release"]) if t_pasted else None
         if release_to_paste is not None:
             log.info("Relâchement -> collage : %.2f s", release_to_paste)
@@ -707,6 +730,28 @@ class DictapEngine:
             self._emit("stats")
         except Exception:
             log.exception("Enregistrement des statistiques impossible")
+
+    def _paste_dictation(self, text, language):
+        """
+        Colle `text`, précédé d'un espace s'il suit directement la dictée
+        précédente (même cible, aucune touche ni clic depuis). L'historique et les
+        statistiques gardent le texte sans cet espace.
+        """
+        watch = self._watch
+        target = inputwatch.focus_target() if watch is not None else None
+        activity = watch.count if watch is not None else None
+        space = inputwatch.needs_leading_space(
+            self.settings["space_between_dictations"], language, self._last_paste,
+            target, activity)
+        if space:
+            log.info("Espace ajouté devant la dictée (suite de la précédente)")
+        with watch.own_input() if watch is not None else contextlib.nullcontext():
+            t_pasted = self._paste(" " + text if space else text)
+        # Seul un collage confirmé (lu par l'application) sert de référence.
+        self._last_paste = ((target, activity, text[-1].isspace())
+                            if t_pasted and target is not None and activity is not None
+                            else None)
+        return t_pasted
 
     def _paste(self, text):
         """

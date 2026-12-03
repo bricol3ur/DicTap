@@ -32,9 +32,13 @@ class FakeStats:
 class FakeEngine:
     """Juste ce que la fenêtre principale lit à la construction."""
 
-    def __init__(self):
+    def __init__(self, settings=None):
         self.events = queue.Queue()
         self.stats = FakeStats()
+        self.settings = settings
+
+    def set_config(self, **changes):
+        self.settings.update(**changes)
 
     def active_model_key(self):
         return "model_gpu"
@@ -57,7 +61,7 @@ class HistorySelectionTests(unittest.TestCase):
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
-        self.win = interface.MainWindow(FakeEngine(), self.settings,
+        self.win = interface.MainWindow(FakeEngine(self.settings), self.settings,
                                         os.path.join(self.tmp.name, "dictap.log"))
 
     def tearDown(self):
@@ -142,6 +146,20 @@ class HistorySelectionTests(unittest.TestCase):
                 mock.patch.object(self.win, "_announce") as announce:
             self.dictate("13:00:00", "texte")
         announce.assert_any_call("Texte collé")
+
+    # --- palier A2 : case « Ajouter un espace entre deux dictées »
+    def test_space_checkbox_checked_by_default(self):
+        self.assertTrue(self.win.space_check.isChecked())
+        self.assertEqual(self.win.space_check.accessibleName(),
+                         "Ajouter un espace entre deux dictées")
+
+    def test_space_checkbox_saves_setting(self):
+        self.win.space_check.setChecked(False)
+        APP.processEvents()
+        self.assertFalse(self.settings["space_between_dictations"])
+        reloaded = Settings(self.settings.path)
+        reloaded.load()
+        self.assertFalse(reloaded["space_between_dictations"])
 
 
 if __name__ == "__main__":

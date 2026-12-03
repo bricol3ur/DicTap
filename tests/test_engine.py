@@ -225,6 +225,110 @@ class TestTranscription(EngineTestCase):
             eng._transcribe_and_paste(*self._job(eng))
 
 
+class FakeWatch:
+    """Compteur d'activité factice (aucun hook)."""
+
+    def __init__(self):
+        self.count = 0
+        self.own = False
+
+    def own_input(self):
+        watch = self
+
+        class Ctx:
+            def __enter__(self):
+                watch.own = True
+
+            def __exit__(self, *exc):
+                watch.own = False
+        return Ctx()
+
+
+class TestSpaceBetweenDictations(EngineTestCase):
+    """Palier A2 : espace devant une dictée qui suit directement la précédente."""
+
+    def setUp(self):
+        self.eng, self.patches = make_engine()
+        self.eng._watch = FakeWatch()
+        self.pasted, self.own_during_paste = [], []
+        self.confirm = True
+
+        def paste(text):
+            self.pasted.append(text)
+            self.own_during_paste.append(getattr(self.eng._watch, "own", None))
+            return time.monotonic() if self.confirm else None
+        self.eng._paste = paste
+        self.target = (1, 2)
+        p = mock.patch("inputwatch.focus_target", side_effect=lambda: self.target)
+        p.start()
+        self.patches.append(p)
+
+    def dictate(self, text, language="fr"):
+        return self.eng._paste_dictation(text, language)
+
+    def test_second_dictation_gets_a_space(self):
+        self.dictate("Ah.")
+        self.dictate("Deux.")
+        self.assertEqual(self.pasted, ["Ah.", " Deux."])
+        self.assertEqual(self.own_during_paste, [True, True])   # Ctrl+V de dictap ignoré
+
+    def test_history_and_stats_keep_text_without_space(self):
+        eng = self.eng
+        eng._load_target(); drain(eng)
+        t = time.monotonic()
+        job = (np.zeros(32000, dtype=np.float32), eng._model, dict(eng._model_desc), "fr", 5,
+               {"release": t, "stopped": t})
+        eng._transcribe_and_paste(*job)
+        eng._transcribe_and_paste(*job)
+        self.assertEqual(self.pasted, [SECRET, " " + SECRET])
+        texts = [e["text"] for e in drain(eng) if e["type"] == "transcript"]
+        self.assertEqual(texts, [SECRET, SECRET])
+
+    def test_no_space_after_key_or_click(self):
+        self.dictate("Un.")
+        self.eng._watch.count += 1                  # Entrée, flèche, clic...
+        self.dictate("Deux.")
+        self.assertEqual(self.pasted, ["Un.", "Deux."])
+
+    def test_no_space_in_another_window(self):
+        self.dictate("Un.")
+        self.target = (1, 3)
+        self.dictate("Deux.")
+        self.assertEqual(self.pasted[1], "Deux.")
+
+    def test_no_space_when_disabled(self):
+        self.eng.settings.update(space_between_dictations=False)
+        self.dictate("Un.")
+        self.dictate("Deux.")
+        self.assertEqual(self.pasted[1], "Deux.")
+
+    def test_no_space_for_japanese(self):
+        self.dictate("こんにちは。", "ja")
+        self.dictate("ありがとう。", "ja")
+        self.assertEqual(self.pasted[1], "ありがとう。")
+
+    def test_no_space_after_unconfirmed_paste(self):
+        self.confirm = False
+        self.dictate("Un.")
+        self.confirm = True
+        self.dictate("Deux.")
+        self.assertEqual(self.pasted[1], "Deux.")
+
+    def test_no_space_without_watch(self):
+        self.eng._watch = None
+        self.dictate("Un.")
+        self.dictate("Deux.")
+        self.assertEqual(self.pasted, ["Un.", "Deux."])
+
+    def test_space_logged_without_text(self):
+        self.dictate("Un.")
+        with self.assertLogs("dictap.engine", level="INFO") as logs:
+            self.dictate("Deux.")
+        joined = "\n".join(logs.output)
+        self.assertIn("Espace ajouté", joined)
+        self.assertNotIn("Deux", joined)
+
+
 class TestCpuLoad(unittest.TestCase):
     def test_cpu_busy_percent(self):
         self.assertEqual(dictap._cpu_busy_percent((0, 0, 0), (50, 100, 100)), 75.0)

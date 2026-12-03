@@ -43,6 +43,7 @@ DEFAULTS = {
     "language":            "fr",
     "beep":                True,
     "restore_clipboard":   True,
+    "space_between_dictations": True,   # espace devant une dictée qui suit la précédente
     "history_size":        20,
 }
 
@@ -101,6 +102,7 @@ VALIDATORS = {
     "language":            lambda v: v in LANGUAGES,
     "beep":                _is_bool,
     "restore_clipboard":   _is_bool,
+    "space_between_dictations": _is_bool,
     "history_size":        _is_int_in(1, 200),
 }
 assert set(VALIDATORS) == set(DEFAULTS)

@@ -97,6 +97,13 @@ presse-papiers cloud** (formats Microsoft dédiés).
   sélectionnée et affichée automatiquement, sans prendre le focus ni passer
   dictap au premier plan (le collage reste dans l'application active) ;
   « Texte collé » n'est annoncé que si la fenêtre dictap est active.
+- **Espace entre deux dictées** (case cochée par défaut) : une dictée qui suit
+  directement la précédente, au même endroit, est précédée d'un espace. Aucun
+  espace si une touche a été appuyée ou un clic fait entre les deux (le curseur
+  a pu bouger : jamais d'espace en début de ligne), ni pour les langues écrites
+  sans espaces (japonais, chinois, thaï…). Pour le savoir, dictap compte les
+  appuis de touche et de bouton de souris : un simple compteur, sans touche ni
+  position, jamais journalisé.
 - **Réglages** (enregistrés immédiatement, « ✓ Enregistré ») : micro + test 3 s,
   touche, calcul, modèle, langue, bip, presse-papiers, délais, dossier des
   journaux.
@@ -146,6 +153,8 @@ Dans `%LOCALAPPDATA%\dictap\` :
 - Tests : `.venv\Scripts\python.exe -m unittest discover -s tests -v`
 - Tests du vrai presse-papiers (sauvegardé puis remis) :
   `set DICTAP_CLIPBOARD_TESTS=1` puis `.venv\Scripts\python.exe -m unittest tests.test_clipboard -v`
+- Tests des vrais hooks clavier/souris (deux appuis de Maj injectés) :
+  `set DICTAP_HOOK_TESTS=1` puis `.venv\Scripts\python.exe -m unittest tests.test_inputwatch -v`
 - Architecture : le moteur (`dictap.py`) ne dépend d'aucune bibliothèque
   graphique ; l'interface lit sa file d'événements.
 
@@ -158,6 +167,7 @@ Dans `%LOCALAPPDATA%\dictap\` :
 | `gpu.py` | Carte graphique : DLL NVIDIA, détection |
 | `models.py` | Modèles : cache, tailles, téléchargement annulable |
 | `clipboard_win.py` | Collage par rendu différé, exclusion Win+V / cloud |
+| `inputwatch.py` | Espace entre deux dictées : compteur de touches et de clics |
 | `stats.py` | Statistiques (nombres seulement) |
 | `settings.py` | Réglages (`config.json`), écriture atomique |
 | `logsetup.py` | Journal (`dictap.log`) |

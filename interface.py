@@ -503,9 +503,15 @@ class MainWindow(QMainWindow):
         self.beep_check.setAccessibleName("Bip au début et à la fin de l'enregistrement")
         self.clip_check = QCheckBox("Restaurer le presse-papiers après le collage")
         self.clip_check.setAccessibleName("Restaurer le presse-papiers après le collage")
+        self.space_check = QCheckBox("Ajouter un espace entre deux dictées")
+        self.space_check.setAccessibleName("Ajouter un espace entre deux dictées")
+        self.space_check.setAccessibleDescription(
+            "Seulement si la dictée suit la précédente au même endroit, "
+            "sans touche ni clic entre les deux")
         opt_box = QVBoxLayout()
         opt_box.addWidget(self.beep_check)
         opt_box.addWidget(self.clip_check)
+        opt_box.addWidget(self.space_check)
         form.addRow(QLabel("Options"), opt_box)
 
         # Délais
@@ -607,6 +613,7 @@ class MainWindow(QMainWindow):
         self.lang_combo.setCurrentIndex(idx)
         self.beep_check.setChecked(s["beep"])
         self.clip_check.setChecked(s["restore_clipboard"])
+        self.space_check.setChecked(s["space_between_dictations"])
         self.hold_spin.setValue(s["hold_threshold_s"])
         self.tap_spin.setValue(s["double_tap_window_s"])
         self.max_spin.setValue(max(1, round(s["max_recording_s"] / 60)))
@@ -629,6 +636,7 @@ class MainWindow(QMainWindow):
             lambda i: self._apply(language=self.lang_combo.itemData(i)))
         self.beep_check.toggled.connect(lambda v: self._apply(beep=v))
         self.clip_check.toggled.connect(lambda v: self._apply(restore_clipboard=v))
+        self.space_check.toggled.connect(lambda v: self._apply(space_between_dictations=v))
         for spin in (self.hold_spin, self.tap_spin, self.max_spin):
             spin.valueChanged.connect(lambda _v: self._timing_timer.start())
         self.logs_btn.clicked.connect(self._open_logs)
