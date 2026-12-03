@@ -312,7 +312,7 @@ class DictapEngine:
         # Touche, micro
         self._listener = None
         self._paused = False
-        self._recorder = audio.Recorder(on_level=self._on_level)
+        self._recorder = audio.Recorder(on_level=self._on_level, on_bands=self._on_bands)
         self._rec_mode = None
         self._busy_transcribing = 0
         global _sound_busy
@@ -441,6 +441,9 @@ class DictapEngine:
     def _on_level(self, value):
         # Appelé depuis la callback audio : uniquement une mise en file.
         self.events.put({"type": "level", "value": value})
+
+    def _on_bands(self, bands):
+        self.events.put({"type": "bands", "value": [float(b) for b in bands]})
 
     def _emit_idle_state(self):
         if self._model is None or self._loading.is_set():

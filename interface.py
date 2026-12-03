@@ -30,10 +30,12 @@ import logging
 import os
 import queue
 import sys
+import time
 
-from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
+import numpy as np
+from PySide6.QtCore import QEvent, QObject, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (QAccessible, QColor, QFont, QIcon, QKeySequence,
-                           QPalette, QShortcut)
+                           QLinearGradient, QPainter, QPalette, QShortcut)
 from PySide6.QtWidgets import (QAbstractItemView, QAbstractSpinBox, QApplication, QCheckBox,
                                QComboBox, QDialog, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout,
                                QHeaderView, QLabel, QMainWindow, QMessageBox, QPlainTextEdit,
@@ -237,6 +239,131 @@ class ReadOnlyTable(QTableWidget):
                 if c > 0:
                     item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                 self.setItem(r, c, item)
+
+
+# ======================================================================
+#  Égaliseur du micro
+# ======================================================================
+class LevelMeter(QWidget):
+    """
+    Égaliseur de studio : fines barres arrondies (dégradé vert -> jaune -> orange),
+    marques de pic qui retombent doucement. Monte vite, descend en douceur.
+
+    Économe : un seul minuteur (30 images/s) qui ne tourne que tant qu'il y a quelque
+    chose à animer ; au repos, aucun calcul. Décoratif pour les lecteurs d'écran
+    (nom accessible « Niveau du micro », jamais de focus). API compatible QProgressBar :
+    setValue(0..100) et value().
+    """
+
+    BARS = 24
+    FRAME_MS = 33
+    HOLD_FRAMES = 8              # le pic reste un instant avant de retomber
+    STALE_S = 0.25               # sans nouvelle donnée, les barres retombent
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setFixedHeight(56)
+        self.setMinimumWidth(200)
+        self._target = np.zeros(self.BARS)
+        self._shown = np.zeros(self.BARS)
+        self._peak = np.zeros(self.BARS)
+        self._hold = np.zeros(self.BARS, dtype=int)
+        self._value = 0
+        self._last_data = 0.0
+        self._timer = QTimer(self)
+        self._timer.setInterval(self.FRAME_MS)
+        self._timer.timeout.connect(self._tick)
+        # profil en cloche : repli quand seul un niveau global est connu
+        x = np.linspace(-1.0, 1.0, self.BARS)
+        self._bell = 0.45 + 0.55 * np.exp(-3.0 * x * x)
+
+    # --- données
+    def value(self):
+        return self._value
+
+    def setValue(self, value):
+        self._value = int(value)
+        if value <= 0:
+            self._target[:] = 0.0
+        elif time.monotonic() - self._last_data > 0.15:     # pas de spectre : niveau seul
+            self._target[:] = np.clip(value / 100.0 * self._bell, 0.0, 1.0)
+        self._wake()
+
+    def setBands(self, bands):
+        arr = np.asarray(bands, dtype=float)
+        if arr.size != self.BARS:
+            return
+        self._target[:] = np.clip(arr, 0.0, 1.0)
+        self._last_data = time.monotonic()
+        self._wake()
+
+    def reset(self):
+        self._value = 0
+        self._target[:] = 0.0
+        self._wake()
+
+    def _wake(self):
+        if not self._timer.isActive() and self.isVisible():
+            self._timer.start()
+
+    # --- animation
+    def _tick(self):
+        if self._last_data and time.monotonic() - self._last_data > self.STALE_S \
+                and self._value <= 0:
+            self._target[:] = 0.0
+        up = self._target > self._shown
+        self._shown[up] += (self._target[up] - self._shown[up]) * 0.7
+        down = ~up
+        self._shown[down] = np.maximum(self._target[down], self._shown[down] * 0.86 - 0.004)
+        higher = self._shown >= self._peak
+        self._peak[higher] = self._shown[higher]
+        self._hold[higher] = self.HOLD_FRAMES
+        lower = ~higher
+        holding = lower & (self._hold > 0)
+        self._hold[holding] -= 1
+        falling = lower & ~holding
+        self._peak[falling] = np.maximum(self._shown[falling], self._peak[falling] - 0.018)
+        self.update()
+        if (not self._target.any() and self._shown.max() < 0.01 and self._peak.max() < 0.01):
+            self._shown[:] = 0.0
+            self._peak[:] = 0.0
+            self._timer.stop()
+            self.update()
+
+    # --- dessin
+    def paintEvent(self, _event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        w, h = self.width(), self.height()
+        p.setPen(QColor(BORDER))
+        p.setBrush(QColor(FIELD))
+        p.drawRoundedRect(QRectF(1, 1, w - 2, h - 2), 6, 6)
+        pad_x, pad_y, gap = 10.0, 7.0, 3.0
+        inner_w, inner_h = w - 2 * pad_x, h - 2 * pad_y
+        bw = max(2.0, (inner_w - gap * (self.BARS - 1)) / self.BARS)
+        grad = QLinearGradient(0, h - pad_y, 0, pad_y)
+        grad.setColorAt(0.0, QColor(GREEN))
+        grad.setColorAt(0.6, QColor(YELLOW))
+        grad.setColorAt(1.0, QColor(ORANGE))
+        p.setPen(Qt.NoPen)
+        base = h - pad_y
+        idle = QColor(BORDER)
+        for i in range(self.BARS):
+            x = pad_x + i * (bw + gap)
+            level = float(self._shown[i])
+            bar_h = max(2.0, level * inner_h)
+            if level < 0.02:                         # repos : petits points discrets
+                p.setBrush(idle)
+                p.drawRoundedRect(QRectF(x, base - 2.0, bw, 2.0), bw / 2, 1)
+                continue
+            p.setBrush(grad)
+            p.drawRoundedRect(QRectF(x, base - bar_h, bw, bar_h), min(bw / 2, 3.0), min(bw / 2, 3.0))
+            peak = float(self._peak[i])
+            if peak > level + 0.03:
+                p.setBrush(QColor(TEXT))
+                p.drawRoundedRect(QRectF(x, base - peak * inner_h - 2.0, bw, 2.0), 1, 1)
+        p.end()
 
 
 # ======================================================================
@@ -471,9 +598,7 @@ class MainWindow(QMainWindow):
         level_row = QHBoxLayout()
         level_caption = QLabel("Niveau du micro")
         level_caption.setObjectName("muted")
-        self.level_bar = QProgressBar()
-        self.level_bar.setRange(0, 100)
-        self.level_bar.setTextVisible(False)
+        self.level_bar = LevelMeter()
         self.level_bar.setAccessibleName("Niveau du micro")
         level_caption.setBuddy(self.level_bar)
         level_row.addWidget(level_caption)
@@ -880,6 +1005,7 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     def _poll_events(self):
         level = None
+        bands = None
         for _ in range(200):
             try:
                 ev = self.engine.events.get_nowait()
@@ -888,10 +1014,15 @@ class MainWindow(QMainWindow):
             if ev["type"] == "level":
                 level = ev["value"]
                 continue
+            if ev["type"] == "bands":
+                bands = ev["value"]
+                continue
             try:
                 self._handle_event(ev)
             except Exception:
                 log.exception("Erreur d'affichage de l'événement %s", ev.get("type"))
+        if bands is not None and not self._testing_mic:
+            self.level_bar.setBands(bands)
         if level is not None:
             bar = self.mic_test_bar if self._testing_mic else self.level_bar
             bar.setValue(int(level * 100))
@@ -906,13 +1037,13 @@ class MainWindow(QMainWindow):
         elif kind == "ready":
             self._recording = False
             self._paused = False
-            self.level_bar.setValue(0)
+            self.level_bar.reset()
             self._set_pause_button(paused=False)
             self._set_status("ready", "Prêt", self._main_hint())
         elif kind == "paused":
             self._recording = False
             self._paused = True
-            self.level_bar.setValue(0)
+            self.level_bar.reset()
             self._set_pause_button(paused=True)
             self._set_status("paused", "En pause",
                              f"{self._hotkey_label} a retrouvé sa fonction normale. "
@@ -930,7 +1061,7 @@ class MainWindow(QMainWindow):
                                  "Échap pour annuler.")
         elif kind == "transcribing":
             self._recording = False
-            self.level_bar.setValue(0)
+            self.level_bar.reset()
             self._set_status("transcribing",
                              f"Transcription de {ev['duration']:.1f} s…".replace(".", ","),
                              "Le texte sera collé dans l'application active.")

@@ -14,6 +14,7 @@ from unittest import mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import numpy as np  # noqa: E402
 from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLineEdit  # noqa: E402
 
@@ -164,3 +165,88 @@ class HistorySelectionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LevelMeterTests(unittest.TestCase):
+    """Égaliseur du micro : animation économe, qui s'arrête au repos."""
+
+    def setUp(self):
+        self.meter = interface.LevelMeter()
+        self.meter.show()
+
+    def tearDown(self):
+        self.meter.close()
+
+    def test_idle_timer_not_running(self):
+        self.assertFalse(self.meter._timer.isActive())
+
+    def test_bands_start_animation_then_it_stops_at_rest(self):
+        self.meter.setBands([0.8] * interface.LevelMeter.BARS)
+        self.assertTrue(self.meter._timer.isActive())
+        for _ in range(3):
+            self.meter._tick()
+        self.assertGreater(self.meter._shown.max(), 0.5)         # monte vite
+        self.meter.setBands([0.0] * interface.LevelMeter.BARS)
+        for _ in range(400):
+            self.meter._tick()
+        self.assertFalse(self.meter._timer.isActive())            # plus rien à animer
+        self.assertEqual(float(self.meter._shown.max()), 0.0)
+
+    def test_falls_slower_than_it_rises(self):
+        self.meter.setBands([1.0] * interface.LevelMeter.BARS)
+        self.meter._tick()
+        high = float(self.meter._shown[0])
+        self.meter.setBands([0.0] * interface.LevelMeter.BARS)
+        self.meter._tick()
+        self.assertGreater(float(self.meter._shown[0]), 0.5 * high)
+
+    def test_peak_marker_stays_above_bar_then_falls(self):
+        self.meter.setBands([1.0] * interface.LevelMeter.BARS)
+        for _ in range(3):
+            self.meter._tick()
+        self.meter.setBands([0.0] * interface.LevelMeter.BARS)
+        for _ in range(5):
+            self.meter._tick()
+        self.assertGreater(float(self.meter._peak[0]), float(self.meter._shown[0]))
+
+    def test_level_only_fallback_and_reset(self):
+        self.meter.setValue(60)
+        self.assertGreater(self.meter._target.max(), 0.3)
+        self.assertEqual(self.meter.value(), 60)
+        self.meter.reset()
+        self.assertEqual(self.meter.value(), 0)
+        self.assertEqual(float(self.meter._target.max()), 0.0)
+
+    def test_wrong_band_count_ignored(self):
+        self.meter.setBands([0.5, 0.5])
+        self.assertEqual(float(self.meter._target.max()), 0.0)
+
+    def test_paint_does_not_crash(self):
+        self.meter.setBands(list(np.linspace(0, 1, interface.LevelMeter.BARS)))
+        for _ in range(3):
+            self.meter._tick()
+        self.meter.grab()
+
+    def test_decorative_for_screen_readers(self):
+        self.assertEqual(self.meter.focusPolicy(), Qt.NoFocus)
+
+
+class BandLevelsTests(unittest.TestCase):
+    def test_length_range_and_silence(self):
+        import audio
+        quiet = audio.band_levels(np.zeros(audio.BLOCK_SIZE, dtype=np.float32))
+        self.assertEqual(len(quiet), audio.BAND_COUNT)
+        self.assertEqual(float(quiet.max()), 0.0)
+
+    def test_tone_lights_the_right_band(self):
+        import audio
+        t = np.arange(audio.BLOCK_SIZE) / audio.SAMPLE_RATE
+        for freq in (200.0, 1000.0, 4000.0):
+            tone = (0.3 * np.sin(2 * np.pi * freq * t)).astype(np.float32)
+            levels = audio.band_levels(tone)
+            best = int(np.argmax(levels))
+            lo, hi = audio._band_edges[best], audio._band_edges[best + 1]
+            self.assertLessEqual(lo * 0.8, freq)
+            self.assertGreaterEqual(hi * 1.25, freq)
+            self.assertGreater(float(levels[best]), 0.5)
+            self.assertLessEqual(float(levels.max()), 1.0)

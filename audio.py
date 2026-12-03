@@ -104,11 +104,46 @@ def level_fraction(rms):
     return float(min(1.0, max(0.0, (db + 60.0) / 60.0)))
 
 
+BAND_COUNT = 24
+BAND_LOW_HZ, BAND_HIGH_HZ = 80.0, 7500.0       # la voix : du grave aux sifflantes
+BAND_FLOOR_DB, BAND_CEIL_DB = -72.0, -20.0     # échelle d'affichage (dBFS)
+BAND_TILT_DB_PER_OCTAVE = 3.0                  # le spectre de la voix décroît : on le redresse
+_band_window = np.hanning(BLOCK_SIZE).astype(np.float32)
+_band_edges = np.geomspace(BAND_LOW_HZ, BAND_HIGH_HZ, BAND_COUNT + 1)
+_band_bins = np.clip(np.round(_band_edges * BLOCK_SIZE / SAMPLE_RATE).astype(int),
+                     1, BLOCK_SIZE // 2)
+_band_centers = np.sqrt(_band_edges[:-1] * _band_edges[1:])
+_band_tilt = BAND_TILT_DB_PER_OCTAVE * np.log2(_band_centers / 500.0)
+
+
+def band_levels(block):
+    """
+    Spectre simplifié d'un bloc audio : BAND_COUNT niveaux 0..1 (float32), bandes
+    espacées en échelle logarithmique de 80 Hz à 7,5 kHz. Une FFT de 1024 points : quelques
+    dizaines de microsecondes, sans danger dans la callback audio.
+    """
+    if block.size < BLOCK_SIZE:
+        block = np.pad(block, (0, BLOCK_SIZE - block.size))
+    elif block.size > BLOCK_SIZE:
+        block = block[:BLOCK_SIZE]
+    spec = np.abs(np.fft.rfft(block * _band_window)) / (BLOCK_SIZE / 4.0)   # ~ amplitude
+    power = spec * spec
+    out = np.empty(BAND_COUNT, dtype=np.float32)
+    for i in range(BAND_COUNT):
+        lo = _band_bins[i]
+        hi = max(lo + 1, _band_bins[i + 1])
+        out[i] = np.sqrt(power[lo:hi].mean())
+    db = 20.0 * np.log10(out + 1e-9) + _band_tilt
+    return np.clip((db - BAND_FLOOR_DB) / (BAND_CEIL_DB - BAND_FLOOR_DB), 0.0, 1.0).astype(
+        np.float32)
+
+
 class Recorder:
     """Enregistrement mono 16 kHz en mémoire. Un seul flux à la fois."""
 
-    def __init__(self, on_level=None):
+    def __init__(self, on_level=None, on_bands=None):
         self.on_level = on_level
+        self.on_bands = on_bands          # spectre simplifié (band_levels), même cadence
         self._stream = None
         self._chunks = []
         self._status_flags = set()
@@ -149,6 +184,8 @@ class Recorder:
                 rms = float(np.sqrt(np.mean(block * block))) if block.size else 0.0
                 try:
                     self.on_level(level_fraction(rms))
+                    if self.on_bands is not None and block.size:
+                        self.on_bands(band_levels(block))
                 except Exception:
                     pass   # jamais d'exception dans la callback audio
 
