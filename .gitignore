@@ -12,3 +12,6 @@ build/
 
 # Journaux
 *.log
+
+# Réglages personnels de Claude Code (autorisations locales)
+.claude/settings.local.json
