@@ -35,10 +35,10 @@ from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
 from PySide6.QtGui import (QAccessible, QColor, QFont, QIcon, QKeySequence,
                            QPalette, QShortcut)
 from PySide6.QtWidgets import (QAbstractItemView, QAbstractSpinBox, QApplication, QCheckBox,
-                               QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout,
+                               QComboBox, QDialog, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout,
                                QHeaderView, QLabel, QMainWindow, QMessageBox, QPlainTextEdit,
                                QProgressBar, QPushButton, QScrollArea, QSpinBox, QTableWidget,
-                               QTableWidgetItem, QVBoxLayout, QWidget)
+                               QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
 try:
     from PySide6.QtGui import QAccessibleAnnouncementEvent
@@ -122,6 +122,15 @@ QHeaderView::section {{ background: {SURFACE}; color: {MUTED}; border: none; pad
 QProgressBar {{ background: {FIELD}; border: 2px solid {BORDER}; border-radius: 4px;
                max-height: 16px; text-align: center; color: {TEXT}; }}
 QProgressBar::chunk {{ background: {GREEN}; }}
+QTabWidget::pane {{ border: 1px solid {BORDER}; border-radius: 6px; top: -1px; }}
+QTabBar::tab {{
+    background: {BUTTON}; border: 2px solid {BORDER}; border-bottom: none;
+    border-top-left-radius: 6px; border-top-right-radius: 6px;
+    padding: 8px 18px; margin-right: 4px; min-height: 22px;
+}}
+QTabBar::tab:selected {{ background: {PRIMARY}; color: #FFFFFF; font-weight: 700; }}
+QTabBar::tab:hover:!selected {{ background: {BUTTON_HOVER}; }}
+QTabBar:focus {{ border: 2px solid {FOCUS}; }}
 QCheckBox {{ spacing: 8px; padding: 3px; border: 2px solid transparent; border-radius: 4px; }}
 
 QPushButton:focus, QPushButton#primary:focus, QComboBox:focus, QDoubleSpinBox:focus,
@@ -231,6 +240,121 @@ class ReadOnlyTable(QTableWidget):
 
 
 # ======================================================================
+#  Fenêtre « Paramètres »
+# ======================================================================
+def shortcut_rows(hotkey_label):
+    """(raccourci, action) : la source unique de la liste des raccourcis affichée."""
+    return [
+        (f"{hotkey_label} maintenue", "Dicter : parle, puis relâche pour transcrire"),
+        (f"{hotkey_label} deux fois", "Dicter mains libres : parle, puis un appui pour terminer"),
+        ("Échap", "Annuler l'enregistrement en cours (rien n'est collé)"),
+        ("Alt+P", "Mettre en pause ou reprendre la dictée"),
+        ("Ctrl+virgule", "Ouvrir les paramètres"),
+        ("Entrée ou Ctrl+C", "Dans l'historique : copier la dictée sélectionnée"),
+        ("Échap", "Dans les paramètres : fermer la fenêtre"),
+    ]
+
+
+class SettingsDialog(QDialog):
+    """
+    Fenêtre modale « Paramètres — dictap », créée une fois (elle se souvient du dernier
+    onglet) : Réglages, Statistiques, Raccourcis. Un seul bouton « Fermer » + Échap.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Paramètres — dictap")
+        self.setModal(True)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 12, 14, 14)
+        layout.setSpacing(10)
+        self.tabs = QTabWidget()
+        self.tabs.setAccessibleName("Paramètres")
+        self.tabs.setDocumentMode(False)
+        layout.addWidget(self.tabs, 1)
+        self.scrolls = []
+
+        row = QHBoxLayout()
+        row.addStretch(1)
+        self.close_btn = QPushButton("Fermer")
+        self.close_btn.setAccessibleName("Fermer les paramètres")
+        self.close_btn.setToolTip("Échap")
+        self.close_btn.setMinimumHeight(44)
+        self.close_btn.clicked.connect(self.accept)
+        row.addWidget(self.close_btn)
+        layout.addLayout(row)
+
+        self.shortcuts = None
+        self._shortcuts_holder = None
+        self.escape_blocked = lambda: False      # vrai pendant la capture d'une touche
+
+    def reject(self):
+        if self.escape_blocked():                # Échap sert alors à annuler la capture
+            return
+        super().reject()
+
+    def add_tab(self, title, widget):
+        """Ajoute `widget` dans un onglet défilant ; retourne la zone défilante."""
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.NoFrame)
+        scroll.setFocusPolicy(Qt.NoFocus)
+        page = QWidget()
+        page.setObjectName("content")
+        pl = QVBoxLayout(page)
+        pl.setContentsMargins(10, 8, 10, 10)
+        pl.addWidget(widget)
+        pl.addStretch(1)
+        scroll.setWidget(page)
+        self.tabs.addTab(scroll, title)
+        self.scrolls.append(scroll)
+        return scroll
+
+    def set_shortcuts(self, hotkey_label):
+        """(Re)construit la liste des raccourcis avec le nom actuel de la touche."""
+        box = QGroupBox("Raccourcis clavier")
+        bl = QVBoxLayout(box)
+        intro = QLabel("Tout se fait au clavier. Flèches haut et bas pour parcourir la liste.")
+        intro.setObjectName("muted")
+        intro.setWordWrap(True)
+        bl.addWidget(intro)
+        rows = shortcut_rows(hotkey_label)
+        table = ReadOnlyTable(["Raccourci", "Action"], stretch_col=1)
+        table.setAccessibleName("Raccourcis clavier")
+        table.setAccessibleDescription(
+            "Liste des raccourcis : chaque ligne donne la touche, puis ce qu'elle fait.")
+        table.fill(rows)
+        bold = QFont(table.font())
+        bold.setBold(True)
+        for r in range(len(rows)):
+            table.item(r, 0).setFont(bold)
+            table.item(r, 1).setTextAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        table.setWordWrap(True)
+        table.resizeRowsToContents()
+        table.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        table.setFixedHeight(table.horizontalHeader().height()
+                             + sum(table.rowHeight(r) for r in range(len(rows))) + 8)
+        bl.addWidget(table)
+        if self._shortcuts_holder is None:
+            self.add_tab("Raccourcis", box)
+            self._shortcuts_holder = box
+        else:                                   # remplace le contenu de l'onglet existant
+            layout = self._shortcuts_holder.parentWidget().layout()
+            layout.replaceWidget(self._shortcuts_holder, box)
+            self._shortcuts_holder.deleteLater()
+            self._shortcuts_holder = box
+        self.shortcuts = table
+
+    def fit_to(self, screen_avail):
+        width = min(720, screen_avail.width() - 40)
+        height = int(screen_avail.height() * 0.85)
+        self.resize(width, height)
+
+    def focus_tabs(self):
+        self.tabs.tabBar().setFocus(Qt.OtherFocusReason)
+
+
+# ======================================================================
 #  Fenêtre principale
 # ======================================================================
 class MainWindow(QMainWindow):
@@ -281,6 +405,8 @@ class MainWindow(QMainWindow):
 
         self._pause_shortcut = QShortcut(QKeySequence("Alt+P"), self)
         self._pause_shortcut.activated.connect(self._on_pause_clicked)
+        self._settings_shortcut = QShortcut(QKeySequence("Ctrl+,"), self)
+        self._settings_shortcut.activated.connect(self._open_settings)
         QApplication.instance().focusChanged.connect(self._on_focus_changed)
 
         self._set_status("loading", "Démarrage…", "Préparation du moteur de dictée.")
@@ -309,14 +435,28 @@ class MainWindow(QMainWindow):
         title.setObjectName("appTitle")
         subtitle = QLabel("Dictée locale par Whisper · rien ne quitte ton PC")
         subtitle.setObjectName("muted")
-        root.addWidget(title)
-        root.addWidget(subtitle)
+        subtitle.setWordWrap(True)     # sinon sa largeur minimale force un défilement horizontal
+        head_row = QHBoxLayout()
+        head_text = QVBoxLayout()
+        head_text.setSpacing(2)
+        head_text.addWidget(title)
+        head_text.addWidget(subtitle)
+        head_row.addLayout(head_text, 1)
+        self.settings_btn = QPushButton("⚙  Paramètres")
+        self.settings_btn.setAccessibleName("Paramètres")
+        self.settings_btn.setAccessibleDescription(
+            "Ouvre la fenêtre des paramètres et des raccourcis clavier.")
+        self.settings_btn.setToolTip("Paramètres : Ctrl+virgule")
+        self.settings_btn.setMinimumSize(150, 44)
+        head_row.addWidget(self.settings_btn, 0, Qt.AlignTop | Qt.AlignRight)
+        root.addLayout(head_row)
 
         # --- Statut
         status_box = QGroupBox("Statut")
         sl = QVBoxLayout(status_box)
         self.status_label = QLabel()
         self.status_label.setObjectName("status")
+        self.status_label.setWordWrap(True)     # un statut long passe à la ligne, il n'élargit pas la page
         self.status_label.setFocusPolicy(Qt.NoFocus)   # texte, pas une commande
         self.hint_label = QLabel()
         self.hint_label.setObjectName("mainHint")
@@ -542,7 +682,7 @@ class MainWindow(QMainWindow):
         self.logs_btn.setAccessibleName("Ouvrir le dossier des journaux")
         self.logs_btn.setAccessibleDescription(str(app_data_dir()))
         form.addRow(self.logs_btn)
-        root.addWidget(cfg_box)
+        self._cfg_box = cfg_box
 
         # --- Statistiques
         stats_box = QGroupBox("Statistiques")
@@ -590,17 +730,27 @@ class MainWindow(QMainWindow):
         note.setObjectName("muted")
         note.setWordWrap(True)
         st.addWidget(note)
-        root.addWidget(stats_box)
+        self._stats_box = stats_box
 
-        footer = QLabel("Échap pendant un enregistrement : annuler · Alt+P : pause")
+        footer = QLabel("Échap pendant un enregistrement : annuler · Alt+P : pause · "
+                        "Ctrl+virgule : réglages, statistiques et raccourcis")
         footer.setObjectName("muted")
         footer.setWordWrap(True)
         root.addWidget(footer)
         root.addStretch(1)
 
+        # --- Fenêtre Paramètres : Réglages, Statistiques, Raccourcis
+        self.settings_dialog = SettingsDialog(self)
+        self.settings_dialog.escape_blocked = lambda: self._capturing_key
+        cfg_scroll = self.settings_dialog.add_tab("Réglages", self._cfg_box)
+        self.settings_dialog.add_tab("Statistiques", self._stats_box)
+        self.settings_dialog.set_shortcuts(self._hotkey_label)
+        screen = self.screen() or QApplication.primaryScreen()
+        self.settings_dialog.fit_to(screen.availableGeometry())
+        self.dialog_wheel_guard = WheelGuard(cfg_scroll, self)
         for w in (self.mic_combo, self.device_combo, self.model_combo, self.lang_combo,
                   self.hold_spin, self.tap_spin, self.max_spin):
-            self.wheel_guard.guard(w)
+            self.dialog_wheel_guard.guard(w)
 
     def _load_values(self):
         s = self.settings
@@ -620,6 +770,7 @@ class MainWindow(QMainWindow):
 
     def _connect_signals(self):
         self.pause_btn.clicked.connect(self._on_pause_clicked)
+        self.settings_btn.clicked.connect(self._open_settings)
         self.copy_btn.clicked.connect(self._copy_selected)
         self.history.copy_requested.connect(self._copy_selected)
         self.history.itemSelectionChanged.connect(self._on_history_selection)
@@ -642,8 +793,19 @@ class MainWindow(QMainWindow):
         self.logs_btn.clicked.connect(self._open_logs)
         self.stats_reset_btn.clicked.connect(self._on_stats_reset)
 
+    def _reserve_status_space(self):
+        """
+        Réserve la place des textes qui changent (statut, consigne) pour le pire cas, afin
+        que la fenêtre ne se redimensionne ni ne fasse apparaître de barre de défilement
+        quand le texte change (téléchargement du modèle, enregistrement...).
+        """
+        for label, lines in ((self.status_label, 2), (self.hint_label, 3)):
+            label.ensurePolished()
+            label.setMinimumHeight(label.fontMetrics().lineSpacing() * lines + 6)
+
     def _fit_to_screen(self):
         """Hauteur adaptée au contenu, sans dépasser la zone utile de l'écran."""
+        self._reserve_status_space()
         self.content.adjustSize()
         hint = self.content.sizeHint()
         screen = self.screen() or QApplication.primaryScreen()
@@ -1148,10 +1310,25 @@ class MainWindow(QMainWindow):
             log.exception("Ouverture du dossier des journaux impossible")
             self._notice(f"Impossible d'ouvrir le dossier : {exc}")
 
+    # --- Fenêtre Paramètres
+    def _open_settings(self):
+        if self.settings_dialog.isVisible():
+            return
+        self.settings_dialog.set_shortcuts(self._hotkey_label)   # nom de touche à jour
+        QTimer.singleShot(0, self.settings_dialog.focus_tabs)
+        self.settings_dialog.exec()
+        self.settings_btn.setFocus()         # le focus revient au bouton
+
     # --- Focus : la zone défile pour montrer l'élément qui a le focus
     def _on_focus_changed(self, _old, new):
-        if new is not None and self.content.isAncestorOf(new):
+        if new is None:
+            return
+        if self.content.isAncestorOf(new):
             self.scroll.ensureWidgetVisible(new, 20, 20)
+        else:
+            for scroll in self.settings_dialog.scrolls:
+                if scroll.widget() is not None and scroll.widget().isAncestorOf(new):
+                    scroll.ensureWidgetVisible(new, 20, 20)
 
     # --- Fermeture
     def closeEvent(self, event):
