@@ -17,9 +17,19 @@ reste en mémoire et n'est jamais écrit sur le disque.
 | Touche pendant le chargement d'un modèle | Ignorée, avec un message |
 | **Alt+P** dans la fenêtre | Pause / Reprendre |
 
-Les bips (aigu au démarrage, plus bas à l'arrêt, grave à l'annulation) sont
-joués sur la sortie audio par défaut de Windows, précédés de 0,25 s de silence :
-sans cela, une enceinte Bluetooth en veille avale les sons courts.
+### Sons (case « Bip »)
+
+| Moment | Son |
+|---|---|
+| Début d'enregistrement en **mains libres** | bip aigu |
+| Début d'enregistrement en **maintien** | aucun (il tomberait sur la parole) |
+| **Texte collé** (lu par l'application) | bip de confirmation |
+| Échap | bip grave |
+| Erreur : rien compris, transcription impossible, collage non confirmé ou impossible, micro inaccessible, aucun modèle chargé | double bip grave |
+
+Les sons sont joués sur la sortie audio par défaut de Windows, précédés de
+0,25 s de silence : sans cela, une enceinte Bluetooth en veille avale les sons
+courts. Un appui trop court (accidentel) reste silencieux.
 
 Pendant la pause, la touche retrouve sa fonction normale. Tout enregistrement
 (maintien ou mains libres) s'arrête tout seul après 10 minutes (réglable).

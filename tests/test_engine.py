@@ -49,6 +49,7 @@ def make_engine(device="auto", cuda_count=1, cached=True, factory=None):
         mock.patch("gpu.gpu_name", return_value="GPU de test"),
         mock.patch("gpu.setup_cuda_dll_paths", return_value=[]),
         mock.patch("models.is_cached", return_value=cached),
+        mock.patch("dictap._play_sound"),          # aucun son réel pendant les tests
     ]
     for p in patches:
         p.start()
@@ -390,11 +391,22 @@ class TestBeep(unittest.TestCase):
         self.assertLess(abs(s[lead]), 0.01)                      # fondus : pas de clic
         self.assertLess(abs(s[-1]), 0.01)
 
-    def run_beep(self):
+    def test_error_sound_is_two_low_tones_with_a_gap(self):
+        rate = 48000
+        s = dictap.tone_samples(dictap.SOUNDS["error"], rate)
+        lead, n = int(rate * 0.25), int(rate * 0.070)
+        self.assertEqual(len(s), lead + 3 * n)
+        self.assertGreater(np.abs(s[lead:lead + n]).max(), 0.2)          # 1er ton
+        self.assertTrue(np.all(s[lead + n:lead + 2 * n] == 0))           # silence
+        self.assertGreater(np.abs(s[lead + 2 * n:]).max(), 0.2)          # 2e ton
+        self.assertEqual(dictap.SOUNDS["error"][0][0], 250)
+        self.assertNotEqual(dictap.SOUNDS["error"], dictap.SOUNDS["cancel"])
+
+    def run_sound(self, name):
         done = threading.Event()
         real_thread = threading.Thread
 
-        def thread(*a, **kw):                  # exécute le bip, puis signale la fin
+        def thread(*a, **kw):                  # exécute le son, puis signale la fin
             target = kw["target"]
 
             def wrapped():
@@ -403,24 +415,106 @@ class TestBeep(unittest.TestCase):
             kw["target"] = wrapped
             return real_thread(*a, **kw)
         with mock.patch("dictap.threading.Thread", side_effect=thread):
-            dictap._beep(880, 80)
+            dictap._play_sound(name)
         self.assertTrue(done.wait(2))
 
     def test_sounddevice_used_first(self):
-        with mock.patch("dictap._play_beep_sounddevice") as sd_play, \
-                mock.patch("dictap._play_beep_winsound") as ws_play:
-            self.run_beep()
-        sd_play.assert_called_once_with(880, 80)
+        with mock.patch("dictap._play_sounddevice") as sd_play, \
+                mock.patch("dictap._play_winsound") as ws_play:
+            self.run_sound("start")
+        sd_play.assert_called_once_with(((880, 80),))
         ws_play.assert_not_called()
 
     def test_fallback_to_winsound_with_log(self):
         dictap._beep_fallback_logged = False
-        with mock.patch("dictap._play_beep_sounddevice", side_effect=OSError("pas de sortie")), \
-                mock.patch("dictap._play_beep_winsound") as ws_play, \
+        with mock.patch("dictap._play_sounddevice", side_effect=OSError("pas de sortie")), \
+                mock.patch("dictap._play_winsound") as ws_play, \
                 self.assertLogs("dictap.engine", level="WARNING") as logs:
-            self.run_beep()
-        ws_play.assert_called_once_with(880, 80)
+            self.run_sound("error")
+        ws_play.assert_called_once_with(dictap.SOUNDS["error"])
         self.assertIn("repli sur winsound.Beep", "\n".join(logs.output))
+
+
+class TestSoundLogic(EngineTestCase):
+    """Quand chaque son est joué (maintien, mains libres, collage, Échap, erreurs)."""
+
+    def setUp(self):
+        self.eng, self.patches = make_engine()
+        self.eng._load_target(); drain(self.eng)
+        p = mock.patch("dictap._play_sound")
+        self.play = p.start()
+        self.patches.append(p)
+        p = mock.patch("audio.resolve_device", return_value=None)
+        p.start()
+        self.patches.append(p)
+        self.eng._recorder = mock.Mock(is_active=False, peak=0.1)
+
+    def sounds(self):
+        return [c.args[0] for c in self.play.call_args_list]
+
+    def job(self, model=None):
+        t = time.monotonic()
+        return (np.zeros(32000, dtype=np.float32), model or self.eng._model,
+                dict(self.eng._model_desc), "fr", 5, {"release": t, "stopped": t})
+
+    def test_hold_mode_has_no_start_sound(self):
+        self.eng._start_recording("ptt")
+        self.assertEqual(self.sounds(), [])
+
+    def test_handsfree_mode_has_start_sound(self):
+        self.eng._start_recording("handsfree")
+        self.assertEqual(self.sounds(), ["start"])
+
+    def test_no_sound_on_release(self):
+        self.eng._recorder.is_active = True
+        self.eng._recorder.stop.return_value = np.zeros(32000, dtype=np.float32)
+        self.eng._stop_recording(time.monotonic())
+        self.assertEqual(self.sounds(), [])
+
+    def test_too_short_press_is_silent(self):
+        self.eng._recorder.is_active = True
+        self.eng._recorder.stop.return_value = np.zeros(1600, dtype=np.float32)   # 0,1 s
+        self.eng._stop_recording(time.monotonic())
+        self.assertEqual(self.sounds(), [])
+
+    def test_confirmation_when_text_is_read(self):
+        self.eng._transcribe_and_paste(*self.job())
+        self.assertEqual(self.sounds(), ["pasted"])
+
+    def test_error_when_paste_not_confirmed_or_impossible(self):
+        self.eng._paste = lambda text: None
+        self.eng._transcribe_and_paste(*self.job())
+        self.assertEqual(self.sounds(), ["error"])
+
+    def test_error_when_nothing_understood(self):
+        self.eng._transcribe_and_paste(*self.job(FakeModel("cuda", text="")))
+        self.assertEqual(self.sounds(), ["error"])
+
+    def test_error_when_transcription_fails(self):
+        self.eng._busy_transcribing = 1
+        self.eng._tjobs.put(self.job(FakeModel("cpu", fail=ValueError("mauvais audio"))))
+        self.eng._tjobs.put(None)
+        with self.assertLogs("dictap.engine", level="ERROR"):
+            self.eng._transcribe_loop()
+        self.assertEqual(self.sounds(), ["error"])
+
+    def test_error_when_key_pressed_without_model(self):
+        self.eng._model = None
+        self.eng._do_action(Action.START_PTT, time.monotonic())
+        self.assertEqual(self.sounds(), ["error"])
+
+    def test_escape_cancel_sound(self):
+        self.eng._recorder.is_active = True
+        self.eng._cancel_recording()
+        self.assertEqual(self.sounds(), ["cancel"])
+
+    def test_checkbox_off_means_silence(self):
+        self.eng.settings.update(beep=False)
+        self.eng._start_recording("handsfree")
+        self.eng._transcribe_and_paste(*self.job())
+        self.eng._paste = lambda text: None
+        self.eng._transcribe_and_paste(*self.job())
+        self.assertEqual(self.sounds(), [])
 
 
 class TestCpuLoad(unittest.TestCase):

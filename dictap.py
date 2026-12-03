@@ -126,39 +126,64 @@ BEEP_FADE_S = 0.005          # fondu d'entrée/sortie : pas de clic
 _beep_fallback_logged = False
 
 
+# Sons : suites de (fréquence en Hz, durée en ms) ; fréquence 0 = silence.
+SOUNDS = {
+    "start":  ((880, 80),),                       # début, mains libres seulement
+    "pasted": ((660, 80),),                       # texte lu par l'application
+    "cancel": ((330, 120),),                      # Échap
+    "error":  ((250, 70), (0, 70), (250, 70)),    # double bip grave
+}
+
+
+def tone_samples(segments, rate, lead_s=BEEP_LEAD_SILENCE_S):
+    """Silence puis suite de tons sinusoïdaux (float32, mono), chacun avec fondus."""
+    parts = [np.zeros(int(rate * lead_s), dtype=np.float32)]
+    for freq, dur_ms in segments:
+        n = int(rate * dur_ms / 1000)
+        if not freq:
+            parts.append(np.zeros(n, dtype=np.float32))
+            continue
+        tone = BEEP_VOLUME * np.sin(2 * np.pi * freq * np.arange(n) / rate)
+        fade = min(int(rate * BEEP_FADE_S), n // 2)
+        if fade:
+            ramp = np.linspace(0.0, 1.0, fade)
+            tone[:fade] *= ramp
+            tone[-fade:] *= ramp[::-1]
+        parts.append(tone.astype(np.float32))
+    return np.concatenate(parts)
+
+
 def beep_samples(freq, dur_ms, rate, lead_s=BEEP_LEAD_SILENCE_S):
-    """Silence puis son sinusoïdal (float32, mono), avec fondus."""
-    lead = np.zeros(int(rate * lead_s), dtype=np.float32)
-    n = int(rate * dur_ms / 1000)
-    tone = BEEP_VOLUME * np.sin(2 * np.pi * freq * np.arange(n) / rate)
-    fade = min(int(rate * BEEP_FADE_S), n // 2)
-    if fade:
-        ramp = np.linspace(0.0, 1.0, fade)
-        tone[:fade] *= ramp
-        tone[-fade:] *= ramp[::-1]
-    return np.concatenate([lead, tone.astype(np.float32)])
+    """Silence puis un seul ton."""
+    return tone_samples(((freq, dur_ms),), rate, lead_s)
 
 
-def _play_beep_sounddevice(freq, dur_ms):
-    """Joue le bip sur la sortie par défaut de Windows (bloquant : appelé dans un thread)."""
+def _play_sounddevice(segments):
+    """Joue le son sur la sortie par défaut de Windows (bloquant : appelé dans un thread)."""
     import sounddevice as sd
     rate = int(sd.query_devices(kind="output")["default_samplerate"])
     with sd.OutputStream(samplerate=rate, channels=1, dtype="float32") as stream:
-        stream.write(beep_samples(freq, dur_ms, rate))
+        stream.write(tone_samples(segments, rate))
     # La sortie du bloc attend la fin de la lecture (stop() vide les tampons).
 
 
-def _play_beep_winsound(freq, dur_ms):
+def _play_winsound(segments):
     import winsound
-    winsound.Beep(int(freq), int(dur_ms))
+    for freq, dur_ms in segments:
+        if freq:
+            winsound.Beep(int(freq), int(dur_ms))
+        else:
+            time.sleep(dur_ms / 1000)
 
 
-def _beep(freq, dur_ms):
-    """Bip asynchrone : sortie audio par défaut, repli sur winsound.Beep."""
+def _play_sound(name):
+    """Son asynchrone : sortie audio par défaut, repli sur winsound.Beep."""
+    segments = SOUNDS[name]
+
     def play():
         global _beep_fallback_logged
         try:
-            _play_beep_sounddevice(freq, dur_ms)
+            _play_sounddevice(segments)
             return
         except Exception:
             if not _beep_fallback_logged:
@@ -166,7 +191,7 @@ def _beep(freq, dur_ms):
                             exc_info=True)
                 _beep_fallback_logged = True
         try:
-            _play_beep_winsound(freq, dur_ms)
+            _play_winsound(segments)
         except Exception:
             log.warning("Bip impossible (winsound.Beep)", exc_info=True)
     threading.Thread(target=play, name="beep", daemon=True).start()
@@ -507,6 +532,12 @@ class DictapEngine:
             self._listener.stop()
             self._listener = None
 
+    # ---------- Sons ----------
+    def _signal(self, name):
+        """Joue un son de SOUNDS (start, pasted, cancel, error) si la case « Bip » est cochée."""
+        if self.settings["beep"]:
+            _play_sound(name)
+
     # ---------- Actions de l'automate ----------
     def _do_action(self, action, t=None):
         t = time.monotonic() if t is None else t
@@ -516,6 +547,7 @@ class DictapEngine:
                        if self._loading.is_set() else "Aucun modèle chargé : touche ignorée.")
                 log.info(msg)
                 self._emit("warning", message=msg)
+                self._signal("error")
                 if self._listener is not None:
                     self._listener.reset()
                 return
@@ -541,10 +573,11 @@ class DictapEngine:
         except Exception as exc:
             log.exception("Ouverture du micro impossible")
             self._emit("error", message=_mic_error_message(exc), fatal=False)
+            self._signal("error")
             return
         self._rec_mode = mode
-        if self.settings["beep"]:
-            _beep(880, 80)
+        if mode == "handsfree":         # en maintien : aucun son (il tomberait sur la parole)
+            self._signal("start")
         log.info("Enregistrement démarré (%s)", mode)
         self._emit("recording", mode=mode)
 
@@ -553,8 +586,6 @@ class DictapEngine:
             return
         samples = self._recorder.stop()
         t_stopped = time.monotonic()
-        if self.settings["beep"]:
-            _beep(660, 80)
         duration = samples.size / audio.SAMPLE_RATE
         log.info("Enregistrement terminé (%s, %.1f s, pic %.3f)",
                  self._rec_mode, duration, self._recorder.peak)
@@ -567,6 +598,7 @@ class DictapEngine:
             desc = dict(self._model_desc) if self._model_desc else None
         if model is None:
             self._emit("warning", message="Aucun modèle chargé : enregistrement ignoré.")
+            self._signal("error")
             return
         with self._busy_lock:
             self._busy_transcribing += 1
@@ -579,8 +611,7 @@ class DictapEngine:
             return
         self._recorder.abort()
         self._rec_mode = None
-        if self.settings["beep"]:
-            _beep(330, 120)
+        self._signal("cancel")
         log.info("Enregistrement annulé")
         self._emit("cancelled")
         self._emit_idle_state()
@@ -720,6 +751,7 @@ class DictapEngine:
             except Exception as exc:
                 log.exception("Erreur de transcription")
                 self._emit("error", message=f"Transcription impossible : {exc}", fatal=False)
+                self._signal("error")
             finally:
                 with self._busy_lock:
                     self._busy_transcribing -= 1
@@ -778,12 +810,16 @@ class DictapEngine:
 
         if not text:
             self._emit("warning", message="Rien n'a été compris (silence ?).")
+            self._signal("error")
             return
         finished = ensure_final_period(text, language)
         if finished != text:
             log.info("Point final ajouté (absent de la transcription)")
             text = finished
         t_pasted = self._paste_dictation(text, language)
+        # Confirmation quand l'application a LU le texte ; sinon (non confirmé ou
+        # collage impossible : _paste a déjà prévenu) son d'erreur.
+        self._signal("pasted" if t_pasted else "error")
         release_to_paste = (t_pasted - timings["release"]) if t_pasted else None
         if release_to_paste is not None:
             log.info("Relâchement -> collage : %.2f s", release_to_paste)
