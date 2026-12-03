@@ -93,7 +93,10 @@ presse-papiers cloud** (formats Microsoft dédiés).
 - **Statut** (texte + symbole + couleur), recopié dans le titre de la fenêtre ;
   jauge du micro ; bouton Pause / Reprendre (focus initial).
 - **Dernières dictées** : heure + texte, en mémoire seulement. Entrée, Ctrl+C
-  ou « Copier » copie la dictée sélectionnée.
+  ou « Copier » copie la dictée sélectionnée. Chaque nouvelle dictée est
+  sélectionnée et affichée automatiquement, sans prendre le focus ni passer
+  dictap au premier plan (le collage reste dans l'application active) ;
+  « Texte collé » n'est annoncé que si la fenêtre dictap est active.
 - **Réglages** (enregistrés immédiatement, « ✓ Enregistré ») : micro + test 3 s,
   touche, calcul, modèle, langue, bip, presse-papiers, délais, dossier des
   journaux.

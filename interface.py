@@ -766,7 +766,8 @@ class MainWindow(QMainWindow):
                              "Le texte sera collé dans l'application active.")
         elif kind == "transcript":
             self._add_history(ev["time"], ev["text"])
-            self._announce("Texte collé")
+            if self.isActiveWindow():      # en arrière-plan : pas d'annonce parasite
+                self._announce("Texte collé")
         elif kind == "stats":
             self._refresh_stats()
         elif kind == "cancelled":
@@ -1073,8 +1074,12 @@ class MainWindow(QMainWindow):
         self.history.setItem(0, 1, x_item)
         while self.history.rowCount() > self.settings["history_size"]:
             self.history.removeRow(self.history.rowCount() - 1)
-        if not self.history.selectedItems():
-            self.detail.setPlainText(text)
+        # La nouvelle dictée devient la ligne sélectionnée, visible et affichée.
+        # Sélection seulement : jamais setFocus / activateWindow / raise_, pour
+        # que le focus Windows reste dans l'application où le texte est collé.
+        self.history.selectRow(0)
+        self.history.scrollToTop()
+        self.detail.setPlainText(text)
 
     def _selected_text(self):
         rows = self.history.selectionModel().selectedRows()
