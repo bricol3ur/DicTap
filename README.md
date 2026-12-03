@@ -104,6 +104,12 @@ presse-papiers cloud** (formats Microsoft dédiés).
   sans espaces (japonais, chinois, thaï…). Pour le savoir, dictap compte les
   appuis de touche et de bouton de souris : un simple compteur, sans touche ni
   position, jamais journalisé.
+- **Point final** : si Whisper l'oublie (fréquent sur une phrase courte), un
+  point est ajouté quand la dictée finit par une lettre ou un chiffre (rien
+  pour les langues écrites sans espaces). Limite connue : une phrase dictée en
+  plusieurs morceaux reçoit un point à la fin de chaque morceau. Une case pour
+  désactiver ce comportement pourra venir après la bêta si les testeurs la
+  demandent.
 - **Réglages** (enregistrés immédiatement, « ✓ Enregistré ») : micro + test 3 s,
   touche, calcul, modèle, langue, bip, presse-papiers, délais, dossier des
   journaux.

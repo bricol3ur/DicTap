@@ -188,7 +188,7 @@ class TestTranscription(EngineTestCase):
         with self.assertLogs("dictap.engine", level="INFO") as logs:
             eng._transcribe_and_paste(*self._job(eng))
         ev = [e for e in drain(eng) if e["type"] == "transcript"][0]
-        self.assertEqual(ev["text"], SECRET)
+        self.assertEqual(ev["text"], SECRET + ".")          # point final ajouté
         self.assertEqual(ev["words"], len(SECRET.split()))
         self.assertEqual(ev["config"], {"model": "large-v3-turbo", "device": "cuda",
                                         "compute": "int8_float16", "beam": 5})
@@ -212,7 +212,7 @@ class TestTranscription(EngineTestCase):
         evs = drain(eng)
         tr = [e for e in evs if e["type"] == "transcript"]
         self.assertEqual(len(tr), 1)
-        self.assertEqual(tr[0]["text"], "texte du repli")
+        self.assertEqual(tr[0]["text"], "texte du repli.")      # point final ajouté
         self.assertEqual(tr[0]["config"]["device"], "cpu")
         self.assertTrue(any("retranscrite" in e["message"] for e in evs if e["type"] == "warning"))
         self.assertEqual(eng._model_desc["device"], "cpu")
@@ -280,9 +280,9 @@ class TestSpaceBetweenDictations(EngineTestCase):
                {"release": t, "stopped": t})
         eng._transcribe_and_paste(*job)
         eng._transcribe_and_paste(*job)
-        self.assertEqual(self.pasted, [SECRET, " " + SECRET])
+        self.assertEqual(self.pasted, [SECRET + ".", " " + SECRET + "."])
         texts = [e["text"] for e in drain(eng) if e["type"] == "transcript"]
-        self.assertEqual(texts, [SECRET, SECRET])
+        self.assertEqual(texts, [SECRET + ".", SECRET + "."])
 
     def test_no_space_after_key_or_click(self):
         self.dictate("Un.")
@@ -327,6 +327,52 @@ class TestSpaceBetweenDictations(EngineTestCase):
         joined = "\n".join(logs.output)
         self.assertIn("Espace ajouté", joined)
         self.assertNotIn("Deux", joined)
+
+
+class TestFinalPeriod(EngineTestCase):
+    """Point final ajouté quand Whisper l'oublie."""
+
+    def test_added_after_letter_or_digit(self):
+        self.assertEqual(dictap.ensure_final_period("Premier essai", "fr"), "Premier essai.")
+        self.assertEqual(dictap.ensure_final_period("Il en reste 3", "fr"), "Il en reste 3.")
+        self.assertEqual(dictap.ensure_final_period("Café", None), "Café.")
+
+    def test_existing_punctuation_untouched(self):
+        for text in ("Deuxième essai.", "Ça va ?", "Oui !", "Et puis…", "Voici :",
+                     "Il a dit « oui »", "(entre parenthèses)", 'Il a dit "oui"'):
+            self.assertEqual(dictap.ensure_final_period(text, "fr"), text)
+
+    def test_languages_without_spaces_untouched(self):
+        self.assertEqual(dictap.ensure_final_period("ありがとう", "ja"), "ありがとう")
+        self.assertEqual(dictap.ensure_final_period("谢谢", "zh"), "谢谢")
+
+    def test_with_space_between_dictations(self):
+        texts = iter(["Premier essai", "Deuxième essai."])
+
+        def factory(dev, name, comp):
+            model = FakeModel(dev)
+            model.transcribe = lambda audio, **kw: (
+                iter([SimpleNamespace(text=next(texts), temperature=0.0, avg_logprob=-0.1,
+                                      compression_ratio=1.2, no_speech_prob=0.01)]), None)
+            return model
+        eng, self.patches = make_engine(factory=factory)
+        eng._load_target(); drain(eng)
+        eng._watch = FakeWatch()
+        pasted = []
+        eng._paste = lambda text: pasted.append(text) or time.monotonic()
+        p = mock.patch("inputwatch.focus_target", return_value=(1, 2))
+        p.start()
+        self.patches.append(p)
+        t = time.monotonic()
+        job = (np.zeros(32000, dtype=np.float32), eng._model, dict(eng._model_desc), "fr", 5,
+               {"release": t, "stopped": t})
+        with self.assertLogs("dictap.engine", level="INFO") as logs:
+            eng._transcribe_and_paste(*job)
+            eng._transcribe_and_paste(*job)
+        self.assertEqual("".join(pasted), "Premier essai. Deuxième essai.")
+        joined = "\n".join(logs.output)
+        self.assertIn("Point final ajouté", joined)
+        self.assertNotIn("essai", joined)                  # jamais le texte
 
 
 class TestCpuLoad(unittest.TestCase):

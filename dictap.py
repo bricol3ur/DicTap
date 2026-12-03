@@ -108,6 +108,17 @@ def _cpu_busy_percent(before, after):
     return round(100.0 * (1 - d_idle / d_total), 1)
 
 
+def ensure_final_period(text, language):
+    """
+    Ajoute un point si le texte finit par une lettre ou un chiffre (Whisper
+    l'oublie parfois sur une phrase courte). Ponctuation, guillemet ou
+    parenthèse finale : inchangé. Langues écrites sans espaces : inchangé.
+    """
+    if not text or language in inputwatch.NO_SPACE_LANGUAGES or not text[-1].isalnum():
+        return text
+    return text + "."
+
+
 def _beep(freq, dur_ms):
     """Bip asynchrone (winsound.Beep est bloquant)."""
     def play():
@@ -712,6 +723,10 @@ class DictapEngine:
         if not text:
             self._emit("warning", message="Rien n'a été compris (silence ?).")
             return
+        finished = ensure_final_period(text, language)
+        if finished != text:
+            log.info("Point final ajouté (absent de la transcription)")
+            text = finished
         t_pasted = self._paste_dictation(text, language)
         release_to_paste = (t_pasted - timings["release"]) if t_pasted else None
         if release_to_paste is not None:
