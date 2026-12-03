@@ -64,6 +64,7 @@ import models
 from hotkey import Action, HotkeyFSM, HotkeyListener, capture_next_key
 from models import MODEL_SIZE_MB, MEASURED_SIZES  # noqa: F401 (ré-export pour l'interface)
 from settings import Settings
+from stats import Stats
 
 log = logging.getLogger("dictap.engine")
 
@@ -166,6 +167,12 @@ class DictapEngine:
 
         # Presse-papiers (rendu différé), créé au premier collage
         self._clipboard = None
+
+        # Statistiques (nombres seulement, jamais de texte)
+        # À côté de config.json (même dossier en usage normal, dossier de test en test)
+        self.stats = Stats(settings.path.parent / "stats.json")
+        if not self.stats.load():
+            self._emit("warning", message="Statistiques illisibles : elles repartent de zéro.")
 
         gpu.setup_cuda_dll_paths()
 
@@ -686,13 +693,20 @@ class DictapEngine:
         release_to_paste = (t_pasted - timings["release"]) if t_pasted else None
         if release_to_paste is not None:
             log.info("Relâchement -> collage : %.2f s", release_to_paste)
+        config = {"model": desc["model"], "device": desc["device"],
+                  "compute": desc["compute"], "beam": beam}
+        words = len(text.split())
         self._emit("transcript", time=time.strftime("%H:%M:%S"), text=text,
-                   words=len(text.split()), audio_s=round(duration, 2),
+                   words=words, audio_s=round(duration, 2),
                    transcribe_s=round(t_done - t0, 3),
                    release_to_paste_s=(round(release_to_paste, 3)
                                        if release_to_paste is not None else None),
-                   config={"model": desc["model"], "device": desc["device"],
-                           "compute": desc["compute"], "beam": beam})
+                   config=config)
+        try:
+            self.stats.record(words, duration, t_done - t0, release_to_paste, config)
+            self._emit("stats")
+        except Exception:
+            log.exception("Enregistrement des statistiques impossible")
 
     def _paste(self, text):
         """

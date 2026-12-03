@@ -2,18 +2,23 @@
 interface.py - interface graphique de dictap (PySide6 / QtWidgets).
 
   - La dictée démarre automatiquement (modèle préchargé).
-  - Bouton Pause / Reprendre (Alt+P).
+  - Bouton Pause / Reprendre (Alt+P), focus initial sur ce bouton.
   - Historique des dernières dictées (en mémoire seulement).
-  - Réglages mémorisés dans %LOCALAPPDATA%\\dictap\\config.json.
+  - Réglages mémorisés dans %LOCALAPPDATA%\\dictap\\config.json, appliqués
+    immédiatement avec une confirmation « Enregistré ». Exception : le modèle
+    (confirmation, téléchargement avec progression et annulation).
+  - Statistiques (nombres seulement) dans %LOCALAPPDATA%\\dictap\\stats.json.
 
 Accessibilité :
-  - Qt expose rôles et noms à UI Automation (lecteurs d'écran) ; chaque
-    commande reçoit un nom accessible explicite (setAccessibleName).
-  - Les changements de statut sont annoncés (QAccessibleAnnouncementEvent)
-    et recopiés dans le titre de la fenêtre.
-  - Tout est utilisable au clavier (Tab, Entrée, Espace, flèches), avec un
-    focus visible ; la zone défile pour montrer l'élément qui a le focus.
-  - Erreurs bloquantes : boîte de dialogue native (QMessageBox).
+  - Qt expose rôles et noms à UI Automation ; chaque commande a un nom
+    accessible explicite ; les textes dynamiques n'en ont pas (Qt expose
+    alors leur contenu réel, vérifié par lecture UI Automation).
+  - Annonces aux lecteurs d'écran (QAccessibleAnnouncementEvent), statut
+    recopié dans le titre de la fenêtre et dans la description du bouton Pause.
+  - Tout au clavier (Tab, Entrée, Espace, flèches), focus visible ; la zone
+    défile pour montrer l'élément focalisé ; la molette ne modifie jamais une
+    liste ou un champ qui n'a pas le focus (elle fait défiler la fenêtre).
+  - Erreurs bloquantes et confirmations : boîtes de dialogue natives.
 
 Palette et QSS : PROVISOIRES (contrastes WCAG AA), en attendant la direction
 artistique.
@@ -26,15 +31,14 @@ import os
 import queue
 import sys
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
 from PySide6.QtGui import (QAccessible, QColor, QFont, QIcon, QKeySequence,
                            QPalette, QShortcut)
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox,
-                               QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout,
-                               QHeaderView, QLabel, QMainWindow, QMessageBox,
-                               QPlainTextEdit, QProgressBar, QPushButton, QScrollArea,
-                               QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout,
-                               QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QAbstractSpinBox, QApplication, QCheckBox,
+                               QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout,
+                               QHeaderView, QLabel, QMainWindow, QMessageBox, QPlainTextEdit,
+                               QProgressBar, QPushButton, QScrollArea, QSpinBox, QTableWidget,
+                               QTableWidgetItem, QVBoxLayout, QWidget)
 
 try:
     from PySide6.QtGui import QAccessibleAnnouncementEvent
@@ -91,11 +95,14 @@ QLabel#muted {{ color: {MUTED}; }}
 QLabel#status {{ font-size: 18pt; font-weight: 700; }}
 QLabel#mainHint {{ font-size: 13pt; font-weight: 600; }}
 QLabel#notice {{ color: {ORANGE}; }}
+QLabel#saved {{ color: {GREEN}; font-weight: 600; }}
+QLabel#statValue {{ font-size: 13pt; font-weight: 600; }}
 QPushButton {{
     background: {BUTTON}; border: 2px solid {BORDER}; border-radius: 6px;
     padding: 6px 14px; min-height: 22px;
 }}
 QPushButton:hover {{ background: {BUTTON_HOVER}; }}
+QPushButton:disabled {{ color: #9A9A9A; }}
 QPushButton#primary {{
     background: {PRIMARY}; color: #FFFFFF; font-size: 13pt; font-weight: 700;
     padding: 10px; border: 2px solid {PRIMARY};
@@ -104,6 +111,7 @@ QPushButton#primary:hover {{ background: {PRIMARY_HOVER}; }}
 QComboBox, QDoubleSpinBox, QSpinBox, QPlainTextEdit, QTableWidget {{
     background: {FIELD}; border: 2px solid {BORDER}; border-radius: 4px; padding: 3px 6px;
 }}
+QComboBox:disabled {{ color: #9A9A9A; }}
 QComboBox QAbstractItemView {{
     background: {FIELD}; color: {TEXT}; selection-background-color: {PRIMARY};
     selection-color: #FFFFFF;
@@ -117,22 +125,24 @@ QProgressBar::chunk {{ background: {GREEN}; }}
 QCheckBox {{ spacing: 8px; padding: 3px; border: 2px solid transparent; border-radius: 4px; }}
 
 QPushButton:focus, QPushButton#primary:focus, QComboBox:focus, QDoubleSpinBox:focus,
-QSpinBox:focus, QPlainTextEdit:focus, QTableWidget:focus, QCheckBox:focus,
-QLabel#status:focus {{
+QSpinBox:focus, QPlainTextEdit:focus, QTableWidget:focus, QCheckBox:focus {{
     border: 2px solid {FOCUS};
 }}
-QLabel#status {{ border: 2px solid transparent; border-radius: 4px; padding: 2px; }}
 """
 
 LANGUAGES = [("Français", "fr"), ("Anglais", "en"), ("Espagnol", "es"),
              ("Allemand", "de"), ("Italien", "it"), ("Portugais", "pt"),
              ("Détection automatique", None)]
 
+DEVICES = [("Automatique (carte graphique si possible)", "auto"),
+           ("Carte graphique (GPU)", "cuda"),
+           ("Processeur (CPU)", "cpu")]
+
 MODEL_HELP = {
     "tiny": "Très rapide, précision faible. Pour essayer ou pour un PC lent.",
     "base": "Rapide, correct pour des phrases simples.",
-    "small": "Bon compromis vitesse / précision. Recommandé.",
-    "medium": "Nettement meilleur en français, plus lent sur processeur.",
+    "small": "Bon compromis vitesse / précision sur processeur (environ 1,9 s mesuré).",
+    "medium": "Meilleur en français ; lent sur processeur (environ 5 s mesuré).",
     "large-v3-turbo": "Très précis. Rapide sur carte graphique (environ 1,2 s mesuré), "
                       "lent sur processeur (environ 6,5 s).",
     "large-v3": "Le plus précis, le plus lent.",
@@ -145,32 +155,79 @@ def _size_text(mb):
     return f"{mb / 1000:.1f} Go".replace(".", ",") if mb >= 1000 else f"{mb} Mo"
 
 
+def _num(value, decimals=0):
+    if value is None:
+        return "—"
+    text = f"{value:,.{decimals}f}".replace(",", " ").replace(".", ",")
+    return text
+
+
 # ======================================================================
-#  Historique
+#  Molette : jamais de changement sans focus
 # ======================================================================
-class HistoryTable(QTableWidget):
-    """Tableau Heure / Texte. Entrée ou Ctrl+C copie la ligne sélectionnée."""
+class WheelGuard(QObject):
+    """
+    Piège Qt connu : QComboBox et QSpinBox changent de valeur à la molette même
+    sans focus. Ce filtre renvoie alors l'événement à la zone défilante.
+    """
+
+    def __init__(self, scroll_area, parent=None):
+        super().__init__(parent)
+        self.scroll_area = scroll_area
+
+    def guard(self, widget):
+        widget.setFocusPolicy(Qt.StrongFocus)          # pas de focus « à la molette »
+        widget.installEventFilter(self)
+        if isinstance(widget, QAbstractSpinBox):
+            widget.lineEdit().installEventFilter(self)
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Wheel:
+            target = obj if isinstance(obj, (QComboBox, QAbstractSpinBox)) else obj.parentWidget()
+            focus = QApplication.focusWidget()
+            focused = focus is not None and (focus is target or target.isAncestorOf(focus))
+            if target is not None and not focused:
+                QApplication.sendEvent(self.scroll_area.viewport(), event)
+                return True
+        return False
+
+
+# ======================================================================
+#  Tableaux en lecture seule
+# ======================================================================
+class ReadOnlyTable(QTableWidget):
+    """Tableau accessible : flèches pour parcourir, Tab pour en sortir."""
 
     copy_requested = Signal()
 
-    def __init__(self, parent=None):
-        super().__init__(0, 2, parent)
-        self.setHorizontalHeaderLabels(["Heure", "Texte"])
+    def __init__(self, headers, parent=None, stretch_col=None):
+        super().__init__(0, len(headers), parent)
+        self.setHorizontalHeaderLabels(headers)
         self.verticalHeader().setVisible(False)
-        self.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        self.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
+        for col in range(len(headers)):
+            self.horizontalHeader().setSectionResizeMode(
+                col, QHeaderView.Stretch if col == stretch_col else QHeaderView.ResizeToContents)
         self.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.setSelectionMode(QAbstractItemView.SingleSelection)
         self.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.setTabKeyNavigation(False)      # Tab sort du tableau
+        self.setTabKeyNavigation(False)
         self.setWordWrap(False)
-        self.setMinimumHeight(140)
 
     def keyPressEvent(self, event):
         if event.key() in (Qt.Key_Return, Qt.Key_Enter) or event.matches(QKeySequence.Copy):
             self.copy_requested.emit()
             return
         super().keyPressEvent(event)
+
+    def fill(self, rows):
+        self.setRowCount(0)
+        for r, values in enumerate(rows):
+            self.insertRow(r)
+            for c, v in enumerate(values):
+                item = QTableWidgetItem(str(v))
+                if c > 0:
+                    item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                self.setItem(r, c, item)
 
 
 # ======================================================================
@@ -189,6 +246,8 @@ class MainWindow(QMainWindow):
         self._capturing_key = False
         self._paused = False
         self._last_status_text = ""
+        self._status_text = ""
+        self._download = None          # {"model", "key", "announced": set()}
 
         self.setWindowTitle("dictap")
         try:
@@ -199,6 +258,7 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._load_values()
         self._connect_signals()
+        self._refresh_stats()
         self._fit_to_screen()
 
         if config_problems:
@@ -213,6 +273,11 @@ class MainWindow(QMainWindow):
         self._timing_timer.setSingleShot(True)
         self._timing_timer.setInterval(700)
         self._timing_timer.timeout.connect(self._apply_timings)
+
+        self._saved_timer = QTimer(self)
+        self._saved_timer.setSingleShot(True)
+        self._saved_timer.setInterval(3000)
+        self._saved_timer.timeout.connect(self.saved_label.hide)
 
         self._pause_shortcut = QShortcut(QKeySequence("Alt+P"), self)
         self._pause_shortcut.activated.connect(self._on_pause_clicked)
@@ -229,6 +294,7 @@ class MainWindow(QMainWindow):
         self.scroll.setFrameShape(QScrollArea.NoFrame)
         self.scroll.setFocusPolicy(Qt.NoFocus)   # pas d'arrêt Tab anonyme
         self.setCentralWidget(self.scroll)
+        self.wheel_guard = WheelGuard(self.scroll, self)
 
         content = QWidget()
         content.setObjectName("content")
@@ -241,7 +307,6 @@ class MainWindow(QMainWindow):
         # --- En-tête
         title = QLabel("dictap")
         title.setObjectName("appTitle")
-        title.setAccessibleName("dictap")
         subtitle = QLabel("Dictée locale par Whisper · rien ne quitte ton PC")
         subtitle.setObjectName("muted")
         root.addWidget(title)
@@ -249,13 +314,10 @@ class MainWindow(QMainWindow):
 
         # --- Statut
         status_box = QGroupBox("Statut")
-        status_box.setAccessibleName("Statut")
         sl = QVBoxLayout(status_box)
         self.status_label = QLabel()
         self.status_label.setObjectName("status")
-        self.status_label.setAccessibleName("Statut de la dictée")
-        self.status_label.setTextInteractionFlags(Qt.TextSelectableByKeyboard)
-        self.status_label.setFocusPolicy(Qt.TabFocus)
+        self.status_label.setFocusPolicy(Qt.NoFocus)   # texte, pas une commande
         self.hint_label = QLabel()
         self.hint_label.setObjectName("mainHint")
         self.hint_label.setWordWrap(True)
@@ -280,8 +342,6 @@ class MainWindow(QMainWindow):
         self.pause_btn = QPushButton("Pause")
         self.pause_btn.setObjectName("primary")
         self.pause_btn.setAccessibleName("Pause")
-        self.pause_btn.setAccessibleDescription(
-            "Met la dictée en pause ou la reprend. Raccourci Alt+P.")
         self.pause_btn.setToolTip("Alt+P")
 
         sl.addWidget(self.status_label)
@@ -293,9 +353,9 @@ class MainWindow(QMainWindow):
 
         # --- Historique
         hist_box = QGroupBox("Dernières dictées")
-        hist_box.setAccessibleName("Dernières dictées")
         hl = QVBoxLayout(hist_box)
-        self.history = HistoryTable()
+        self.history = ReadOnlyTable(["Heure", "Texte"], stretch_col=1)
+        self.history.setMinimumHeight(140)
         self.history.setAccessibleName("Historique des dictées")
         self.history.setAccessibleDescription(
             "Flèches pour parcourir, Entrée ou Ctrl+C pour copier la dictée sélectionnée.")
@@ -317,8 +377,13 @@ class MainWindow(QMainWindow):
 
         # --- Réglages
         cfg_box = QGroupBox("Réglages")
-        cfg_box.setAccessibleName("Réglages")
-        form = QFormLayout(cfg_box)
+        cfg_outer = QVBoxLayout(cfg_box)
+        self.saved_label = QLabel("✓ Enregistré")
+        self.saved_label.setObjectName("saved")
+        self.saved_label.hide()
+        cfg_outer.addWidget(self.saved_label)
+        form = QFormLayout()
+        cfg_outer.addLayout(form)
         form.setLabelAlignment(Qt.AlignLeft)
         form.setRowWrapPolicy(QFormLayout.WrapLongRows)
         form.setVerticalSpacing(10)
@@ -373,20 +438,56 @@ class MainWindow(QMainWindow):
         key_label.setBuddy(self.key_change_btn)
         form.addRow(key_label, key_box)
 
+        # Calcul (CPU / GPU)
+        self.device_combo = QComboBox()
+        self.device_combo.setAccessibleName("Calcul : carte graphique ou processeur")
+        for label, code in DEVICES:
+            self.device_combo.addItem(label, code)
+        self.device_info = QLabel("")
+        self.device_info.setWordWrap(True)
+        self.device_info.setObjectName("muted")
+        self.device_info.hide()
+        dev_box = QVBoxLayout()
+        dev_box.addWidget(self.device_combo)
+        dev_box.addWidget(self.device_info)
+        dev_label = QLabel("&Calcul")
+        dev_label.setBuddy(self.device_combo)
+        form.addRow(dev_label, dev_box)
+
         # Modèle
         self.model_combo = QComboBox()
         self.model_combo.setAccessibleName("Modèle de transcription")
+        self.model_combo.setAccessibleDescription(
+            "Choisis puis valide avec Entrée : une confirmation est demandée avant le "
+            "chargement ou le téléchargement.")
         for name in MODEL_SIZES:
             self.model_combo.addItem(f"{name}  ({_size_text(MODEL_SIZE_MB.get(name))})", name)
         self.model_help = QLabel()
         self.model_help.setWordWrap(True)
         self.model_help.setObjectName("muted")
+        self.download_bar = QProgressBar()
+        self.download_bar.setRange(0, 100)
+        self.download_bar.setAccessibleName("Progression du téléchargement du modèle")
+        self.download_text = QLabel("")
+        self.download_cancel_btn = QPushButton("Annuler le téléchargement")
+        self.download_cancel_btn.setAccessibleName("Annuler le téléchargement du modèle")
+        self.download_row = QWidget()
+        dr = QVBoxLayout(self.download_row)
+        dr.setContentsMargins(0, 0, 0, 0)
+        dr.addWidget(self.download_text)
+        dr.addWidget(self.download_bar)
+        dr_btn = QHBoxLayout()
+        dr_btn.addWidget(self.download_cancel_btn)
+        dr_btn.addStretch(1)
+        dr.addLayout(dr_btn)
+        self.download_row.hide()
         model_box = QVBoxLayout()
         model_box.addWidget(self.model_combo)
         model_box.addWidget(self.model_help)
-        model_label = QLabel("Mo&dèle")
-        model_label.setBuddy(self.model_combo)
-        form.addRow(model_label, model_box)
+        model_box.addWidget(self.download_row)
+        self.model_label = QLabel("Mo&dèle")
+        self.model_label.setBuddy(self.model_combo)
+        form.addRow(self.model_label, model_box)
 
         # Langue
         self.lang_combo = QComboBox()
@@ -437,19 +538,71 @@ class MainWindow(QMainWindow):
         form.addRow(self.logs_btn)
         root.addWidget(cfg_box)
 
+        # --- Statistiques
+        stats_box = QGroupBox("Statistiques")
+        st = QVBoxLayout(stats_box)
+        st_form = QFormLayout()
+        self.stat_values = {}
+        for key, caption in (("words", "Mots dictés"), ("dictations", "Dictées"),
+                             ("wpm", "Vitesse moyenne (mots par minute)"),
+                             ("speech_min", "Temps de parole (minutes)"),
+                             ("streak_current", "Série en cours (jours consécutifs)"),
+                             ("streak_best", "Record de jours consécutifs")):
+            value = QLabel("—")
+            value.setObjectName("statValue")
+            cap = QLabel(caption)
+            cap.setBuddy(value)
+            self.stat_values[key] = (value, caption)
+            st_form.addRow(cap, value)
+        st.addLayout(st_form)
+        cfg_caption = QLabel("Par configuration (tes vraies dictées)")
+        cfg_caption.setObjectName("muted")
+        self.stats_configs = ReadOnlyTable(
+            ["Configuration", "Dictées", "Transcription moy. (s)",
+             "Relâchement → collage moy. (s)"], stretch_col=0)
+        self.stats_configs.setMinimumHeight(110)
+        self.stats_configs.setAccessibleName("Statistiques par configuration")
+        cfg_caption.setBuddy(self.stats_configs)
+        days_caption = QLabel("14 derniers jours d'activité")
+        days_caption.setObjectName("muted")
+        self.stats_days = ReadOnlyTable(["Date", "Mots", "Dictées", "Parole (min)"],
+                                        stretch_col=0)
+        self.stats_days.setMinimumHeight(130)
+        self.stats_days.setAccessibleName("Statistiques des derniers jours")
+        days_caption.setBuddy(self.stats_days)
+        self.stats_reset_btn = QPushButton("Remettre à zéro les statistiques…")
+        self.stats_reset_btn.setAccessibleName("Remettre à zéro les statistiques")
+        st.addWidget(cfg_caption)
+        st.addWidget(self.stats_configs)
+        st.addWidget(days_caption)
+        st.addWidget(self.stats_days)
+        st_row = QHBoxLayout()
+        st_row.addWidget(self.stats_reset_btn)
+        st_row.addStretch(1)
+        st.addLayout(st_row)
+        note = QLabel("Uniquement des nombres : aucun texte dicté n'est enregistré.")
+        note.setObjectName("muted")
+        note.setWordWrap(True)
+        st.addWidget(note)
+        root.addWidget(stats_box)
+
         footer = QLabel("Échap pendant un enregistrement : annuler · Alt+P : pause")
         footer.setObjectName("muted")
         footer.setWordWrap(True)
         root.addWidget(footer)
         root.addStretch(1)
 
+        for w in (self.mic_combo, self.device_combo, self.model_combo, self.lang_combo,
+                  self.hold_spin, self.tap_spin, self.max_spin):
+            self.wheel_guard.guard(w)
+
     def _load_values(self):
         s = self.settings
         self._fill_mic_combo()
         self._update_key_display(s["hotkey_scan_code"], s["hotkey_label"])
         self.suppress_check.setChecked(s["suppress_hotkey"])
-        self.model_combo.setCurrentIndex(MODEL_SIZES.index(s[self.engine.active_model_key()]))
-        self._update_model_help()
+        self.device_combo.setCurrentIndex(max(0, self.device_combo.findData(s["device"])))
+        self._sync_model_combo()
         idx = next((i for i, (_, c) in enumerate(LANGUAGES) if c == s["language"]), 0)
         self.lang_combo.setCurrentIndex(idx)
         self.beep_check.setChecked(s["beep"])
@@ -468,7 +621,10 @@ class MainWindow(QMainWindow):
         self.mic_test_btn.clicked.connect(self._on_mic_test)
         self.key_change_btn.clicked.connect(self._on_change_key)
         self.suppress_check.toggled.connect(lambda v: self._apply(suppress_hotkey=v))
-        self.model_combo.currentIndexChanged.connect(self._on_model_changed)
+        self.device_combo.activated.connect(self._on_device_activated)
+        self.model_combo.activated.connect(self._on_model_activated)       # validation seulement
+        self.model_combo.currentIndexChanged.connect(lambda _i: self._update_model_help())
+        self.download_cancel_btn.clicked.connect(self._on_cancel_download)
         self.lang_combo.currentIndexChanged.connect(
             lambda i: self._apply(language=self.lang_combo.itemData(i)))
         self.beep_check.toggled.connect(lambda v: self._apply(beep=v))
@@ -476,6 +632,7 @@ class MainWindow(QMainWindow):
         for spin in (self.hold_spin, self.tap_spin, self.max_spin):
             spin.valueChanged.connect(lambda _v: self._timing_timer.start())
         self.logs_btn.clicked.connect(self._open_logs)
+        self.stats_reset_btn.clicked.connect(self._on_stats_reset)
 
     def _fit_to_screen(self):
         """Hauteur adaptée au contenu, sans dépasser la zone utile de l'écran."""
@@ -483,10 +640,16 @@ class MainWindow(QMainWindow):
         hint = self.content.sizeHint()
         screen = self.screen() or QApplication.primaryScreen()
         avail = screen.availableGeometry()
-        width = min(max(hint.width() + 30, 480), avail.width() - 40)
+        width = min(max(hint.width() + 30, 520), avail.width() - 40)
         height = min(hint.height() + 10, int(avail.height() * 0.9))
         self.resize(width, height)
         self.setMinimumSize(min(400, avail.width()), min(320, avail.height()))
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not getattr(self, "_initial_focus_done", False):
+            self._initial_focus_done = True
+            QTimer.singleShot(0, lambda: self.pause_btn.setFocus(Qt.OtherFocusReason))
 
     # ------------------------------------------------------------------
     #  Statut
@@ -502,11 +665,15 @@ class MainWindow(QMainWindow):
 
     def _set_status(self, kind, text, hint, announce=True):
         symbol, color = self.STATUS_STYLE[kind]
+        self._status_text = text
         self.status_label.setText(f"{symbol} {text}")
         self.status_label.setStyleSheet(f"color: {color};")
         self.status_label.setAccessibleName(f"Statut : {text}")
         self.hint_label.setText(hint)
         self.setWindowTitle(f"dictap — {text}")
+        # Lu par NVDA quand le focus arrive sur Pause (premier élément)
+        self.pause_btn.setAccessibleDescription(
+            f"Statut : {text}. {hint} Raccourci Alt+P.")
         if announce and text != self._last_status_text:
             self._announce(text)
         self._last_status_text = text
@@ -533,6 +700,11 @@ class MainWindow(QMainWindow):
         else:
             self.notice_label.hide()
 
+    def _show_saved(self):
+        self.saved_label.show()
+        self._saved_timer.start()
+        self._announce("Enregistré")
+
     # ------------------------------------------------------------------
     #  Événements du moteur (lus sur le thread de l'interface)
     # ------------------------------------------------------------------
@@ -557,13 +729,10 @@ class MainWindow(QMainWindow):
     def _handle_event(self, ev):
         kind = ev["type"]
         if kind == "loading":
-            size = _size_text(ev.get("size_mb"))
-            if ev.get("downloading"):
-                hint = (f"Téléchargement du modèle ({size}) : une seule fois, "
-                        "une connexion Internet est nécessaire.")
-            else:
-                hint = f"Modèle déjà sur le disque ({size}) : quelques secondes."
-            self._set_status("loading", f"Chargement du modèle {ev['model']}…", hint)
+            where = "carte graphique" if ev.get("device") == "cuda" else "processeur"
+            self._set_status("loading", f"Chargement du modèle {ev['model']}…",
+                             f"Sur le {where} ({_size_text(ev.get('size_mb'))}). La touche est "
+                             "ignorée pendant le chargement.")
         elif kind == "ready":
             self._recording = False
             self._paused = False
@@ -598,9 +767,20 @@ class MainWindow(QMainWindow):
         elif kind == "transcript":
             self._add_history(ev["time"], ev["text"])
             self._announce("Texte collé")
+        elif kind == "stats":
+            self._refresh_stats()
         elif kind == "cancelled":
             self._recording = False
             self._announce("Enregistrement annulé")
+        elif kind == "device":
+            self._show_device(ev)
+            self._sync_model_combo()
+        elif kind == "model_missing":
+            self._on_model_missing(ev)
+        elif kind == "download":
+            self._on_download_progress(ev)
+        elif kind == "download_end":
+            self._on_download_end(ev)
         elif kind == "hotkey":
             self._capturing_key = False
             self.key_change_btn.setEnabled(True)
@@ -623,29 +803,6 @@ class MainWindow(QMainWindow):
                        "(Confidentialité > Microphone).")
             self._set_mic_result(msg)
             self._announce(msg)
-        elif kind == "device":
-            where = (f"carte graphique ({ev['gpu_name']})" if ev["device"] == "cuda"
-                     and ev.get("gpu_name") else
-                     "carte graphique" if ev["device"] == "cuda" else "processeur")
-            log.info("Calcul : %s, modèle %s", where, ev["model"])
-            self.model_combo.blockSignals(True)
-            idx = self.model_combo.findData(ev["model"])
-            if idx >= 0:
-                self.model_combo.setCurrentIndex(idx)
-                self._update_model_help()
-            self.model_combo.blockSignals(False)
-            if ev.get("reason"):
-                self._notice(f"Processeur utilisé ({ev['reason']}).")
-        elif kind == "model_missing":
-            self._set_status("error", f"Modèle {ev['model']} absent",
-                             f"Ce modèle ({_size_text(ev.get('size_mb'))}) n'est pas encore "
-                             "téléchargé. Choisis un modèle déjà présent.")
-        elif kind == "download":
-            self._notice(f"Téléchargement de {ev['model']} : {ev['done_mb']:.0f} / "
-                         f"{ev['total_mb']:.0f} Mo")
-        elif kind == "download_end":
-            self._notice("" if ev["status"] == "done"
-                         else f"Téléchargement de {ev['model']} : {ev['status']}.")
         elif kind == "warning":
             self._notice(ev["message"])
         elif kind == "error":
@@ -659,7 +816,7 @@ class MainWindow(QMainWindow):
                     f"{ev['message']}\n\nDétails dans le journal :\n{self.log_path}")
 
     # ------------------------------------------------------------------
-    #  Actions
+    #  Actions générales
     # ------------------------------------------------------------------
     def _set_pause_button(self, paused):
         text = "Reprendre" if paused else "Pause"
@@ -678,14 +835,28 @@ class MainWindow(QMainWindow):
         except ValueError as exc:
             log.warning("Réglage refusé : %s", exc)
             self._notice(f"Réglage refusé : {exc}")
+            return False
         except OSError as exc:
             log.exception("Enregistrement des réglages impossible")
             self._notice(f"Impossible d'enregistrer les réglages : {exc}")
+            return False
+        self._show_saved()
+        return True
 
     def _apply_timings(self):
         self._apply(hold_threshold_s=round(self.hold_spin.value(), 2),
                     double_tap_window_s=round(self.tap_spin.value(), 2),
                     max_recording_s=self.max_spin.value() * 60)
+
+    def _ask(self, title, text, yes_text):
+        """Confirmation native ; « Annuler » par défaut (pas d'action involontaire)."""
+        box = QMessageBox(QMessageBox.Question, title, text, parent=self)
+        yes = box.addButton(yes_text, QMessageBox.AcceptRole)
+        no = box.addButton("Annuler", QMessageBox.RejectRole)
+        box.setDefaultButton(no)
+        box.setEscapeButton(no)
+        box.exec()
+        return box.clickedButton() is yes
 
     # --- Micro
     def _set_mic_result(self, text):
@@ -755,17 +926,141 @@ class MainWindow(QMainWindow):
         self._announce("Appuie sur la nouvelle touche, ou Échap pour annuler")
         self.engine.capture_hotkey(10.0)
 
-    # --- Modèle
+    # --- Calcul et modèle
+    def _model_key(self):
+        return self.engine.active_model_key()
+
+    def _sync_model_combo(self):
+        """Affiche le modèle du matériel visé (GPU ou CPU), sans déclencher d'action."""
+        key = self._model_key()
+        self.model_label.setText("Mo&dèle (carte graphique)" if key == "model_gpu"
+                                 else "Mo&dèle (processeur)")
+        self.model_combo.blockSignals(True)
+        self.model_combo.setCurrentIndex(max(0, self.model_combo.findData(self.settings[key])))
+        self.model_combo.blockSignals(False)
+        self._update_model_help()
+
     def _update_model_help(self):
         name = self.model_combo.currentData()
-        size = _size_text(MODEL_SIZE_MB.get(name))
-        approx = "" if name == "small" else " (taille approximative)"
-        self.model_help.setText(f"{MODEL_HELP.get(name, '')} Taille : {size}{approx}. "
-                                "Un modèle absent est téléchargé une seule fois.")
+        info = self.engine.model_info(name)
+        size = _size_text(info["size_mb"])
+        approx = "" if info["measured"] else " (approximative)"
+        where = ("déjà sur ce PC" if info["cached"]
+                 else "à télécharger (une seule fois, connexion Internet nécessaire)")
+        self.model_help.setText(f"{MODEL_HELP.get(name, '')} Taille : {size}{approx}, {where}.")
 
-    def _on_model_changed(self, index):
-        self._update_model_help()
-        self._apply(**{self.engine.active_model_key(): self.model_combo.itemData(index)})
+    def _show_device(self, ev):
+        if ev["device"] == "cuda":
+            text = f"Utilisé : carte graphique ({ev.get('gpu_name') or 'NVIDIA'}), " \
+                   f"modèle {ev['model']}."
+        else:
+            text = f"Utilisé : processeur, modèle {ev['model']}."
+            if ev.get("reason"):
+                text += f" Carte graphique indisponible : {ev['reason']}."
+        self.device_info.setText(text)
+        self.device_info.show()
+        log.info("Calcul : %s", text)
+
+    def _on_device_activated(self, index):
+        code = self.device_combo.itemData(index)
+        if code == self.settings["device"]:
+            return
+        if self._apply(device=code):
+            self._sync_model_combo()
+
+    def _on_model_activated(self, index):
+        name = self.model_combo.itemData(index)
+        key = self._model_key()
+        if name == self.settings[key]:
+            return
+        if self._download is not None:
+            self._notice("Un téléchargement est déjà en cours.")
+            self._sync_model_combo()
+            return
+        info = self.engine.model_info(name)
+        size = _size_text(info["size_mb"])
+        if info["cached"]:
+            ok = self._ask("dictap — changer de modèle",
+                           f"Charger le modèle « {name} » ({size}, déjà sur ce PC) ?\n\n"
+                           "La dictée sera indisponible pendant le chargement "
+                           "(quelques secondes).", "Charger")
+            if ok:
+                self._apply(**{key: name})
+            else:
+                self._sync_model_combo()
+            return
+        ok = self._ask("dictap — télécharger un modèle",
+                       f"Le modèle « {name} » ({size}) n'est pas sur ce PC.\n\n"
+                       "Le télécharger maintenant (connexion Internet nécessaire), puis le "
+                       "charger ? Tu peux continuer à dicter pendant le téléchargement.",
+                       "Télécharger")
+        if not ok:
+            self._sync_model_combo()
+            return
+        self._start_download(name, key)
+
+    def _on_model_missing(self, ev):
+        name = ev["model"]
+        self._set_status("error", f"Modèle {name} absent",
+                         f"Ce modèle ({_size_text(ev.get('size_mb'))}) n'est pas encore "
+                         "sur ce PC.")
+        if self._download is not None:
+            return
+        key = "model_gpu" if ev.get("device") == "cuda" else "model_cpu"
+        if self._ask("dictap — modèle absent",
+                     f"Le modèle « {name} » ({_size_text(ev.get('size_mb'))}) n'est pas sur "
+                     "ce PC. Le télécharger maintenant (connexion Internet nécessaire) ?",
+                     "Télécharger"):
+            self._start_download(name, key, already_selected=True)
+
+    def _start_download(self, name, key, already_selected=False):
+        self._download = {"model": name, "key": key, "announced": set(),
+                          "selected": already_selected}
+        self.download_bar.setValue(0)
+        self.download_text.setText(f"Téléchargement de {name}…")
+        self.download_row.show()
+        self.model_combo.setEnabled(False)
+        self.device_combo.setEnabled(False)
+        self._announce(f"Téléchargement de {name} démarré")
+        self.engine.download_model(name)
+
+    def _on_download_progress(self, ev):
+        if self._download is None or ev["model"] != self._download["model"]:
+            return
+        total = ev["total_mb"] or 0
+        pct = int(100 * ev["done_mb"] / total) if total else 0
+        self.download_bar.setValue(pct)
+        self.download_text.setText(f"Téléchargement de {ev['model']} : "
+                                   f"{ev['done_mb']:.0f} / {total:.0f} Mo ({pct} %)")
+        for step in (25, 50, 75):
+            if pct >= step and step not in self._download["announced"]:
+                self._download["announced"].add(step)
+                self._announce(f"Téléchargement : {step} %")
+
+    def _on_cancel_download(self):
+        if self._download is not None:
+            self.download_cancel_btn.setEnabled(False)
+            self.engine.cancel_download()
+
+    def _on_download_end(self, ev):
+        dl = self._download
+        if dl is None or ev["model"] != dl["model"]:
+            return
+        self._download = None
+        self.download_row.hide()
+        self.download_cancel_btn.setEnabled(True)
+        self.model_combo.setEnabled(True)
+        self.device_combo.setEnabled(True)
+        if ev["status"] == "done":
+            self._announce(f"Modèle {dl['model']} téléchargé")
+            if not dl["selected"]:
+                self._apply(**{dl["key"]: dl["model"]})   # déclenche le chargement
+        elif ev["status"] == "cancelled":
+            self._notice(f"Téléchargement de {dl['model']} annulé.")
+        else:
+            self._notice(f"Téléchargement de {dl['model']} impossible : "
+                         f"{ev.get('message') or 'erreur inconnue'}")
+        self._sync_model_combo()
 
     # --- Historique
     def _add_history(self, when, text):
@@ -790,8 +1085,7 @@ class MainWindow(QMainWindow):
         return item.data(Qt.UserRole) if item else None
 
     def _on_history_selection(self):
-        text = self._selected_text()
-        self.detail.setPlainText(text or "")
+        self.detail.setPlainText(self._selected_text() or "")
 
     def _copy_selected(self):
         text = self._selected_text()
@@ -800,6 +1094,38 @@ class MainWindow(QMainWindow):
             return
         QApplication.clipboard().setText(text)
         self._announce("Copié dans le presse-papiers")
+
+    # --- Statistiques
+    def _refresh_stats(self):
+        snap = self.engine.stats.snapshot()
+        values = {"words": _num(snap["words"]), "dictations": _num(snap["dictations"]),
+                  "wpm": _num(snap["wpm"]), "speech_min": _num(snap["speech_min"], 1),
+                  "streak_current": _num(snap["streak_current"]),
+                  "streak_best": _num(snap["streak_best"])}
+        for key, (label, caption) in self.stat_values.items():
+            label.setText(values[key])
+            label.setAccessibleName(f"{caption} : {values[key]}")
+        self.stats_configs.fill([
+            (c["label"], c["dictations"], _num(c["transcribe_avg_s"], 2),
+             _num(c["release_to_paste_avg_s"], 2)) for c in snap["configs"]])
+        self.stats_days.fill([
+            (d["date"], _num(d["words"]), d["dictations"], _num(d["speech_min"], 1))
+            for d in snap["days"]])
+
+    def _on_stats_reset(self):
+        if not self._ask("dictap — statistiques",
+                         "Remettre à zéro toutes les statistiques ?\n\n"
+                         "Totaux, séries, historique par jour et chiffres par configuration "
+                         "seront effacés. Cette action est définitive.", "Remettre à zéro"):
+            return
+        try:
+            self.engine.stats.reset()
+        except OSError as exc:
+            log.exception("Remise à zéro des statistiques impossible")
+            self._notice(f"Remise à zéro impossible : {exc}")
+            return
+        self._refresh_stats()
+        self._announce("Statistiques remises à zéro")
 
     # --- Journal
     def _open_logs(self):
@@ -879,4 +1205,6 @@ def main():
 
 
 if __name__ == "__main__":
+    import multiprocessing
+    multiprocessing.freeze_support()     # téléchargement en sous-processus (PyInstaller)
     main()

@@ -49,7 +49,7 @@ if errorlevel 1 goto :echec
 
 echo.
 echo [4/4] Verification...
-".venv\Scripts\python.exe" -c "import faster_whisper, keyboard, sounddevice, numpy, pyperclip, PySide6.QtWidgets; print('Dependances OK')"
+".venv\Scripts\python.exe" -c "import faster_whisper, keyboard, sounddevice, numpy, PySide6.QtWidgets; print('Dependances OK')"
 if errorlevel 1 goto :echec
 
 echo.

@@ -24,7 +24,6 @@ onnxruntime==1.32.0
 packaging==26.4
 protobuf==7.36.2
 pycparser==3.12
-pyperclip==1.11.0
 PySide6_Essentials==6.12.1
 PyYAML==6.0.4
 shiboken6==6.12.1

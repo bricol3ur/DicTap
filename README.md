@@ -2,7 +2,8 @@
 
 Maintiens **Verr Maj** pour parler, relâche : le texte est transcrit puis collé
 dans l'application active. La transcription (Whisper, via faster-whisper) tourne
-**entièrement sur ton PC** : ni l'audio ni le texte ne sont envoyés.
+**entièrement sur ton PC** : ni l'audio ni le texte ne sont envoyés. L'audio
+reste en mémoire et n'est jamais écrit sur le disque.
 
 ## Gestes
 
@@ -13,105 +14,149 @@ dans l'application active. La transcription (Whisper, via faster-whisper) tourne
 | Un appui pendant le mains libres | Arrête et transcrit |
 | **Échap** pendant un enregistrement | Annule (rien n'est collé) |
 | Appui court isolé, ou autre touche pendant l'armement | Ignoré (appui accidentel) |
+| Touche pendant le chargement d'un modèle | Ignorée, avec un message |
 | **Alt+P** dans la fenêtre | Pause / Reprendre |
 
-Pendant la pause, la touche retrouve sa fonction normale. Le mode mains libres
-s'arrête tout seul après 10 minutes (réglable).
+Pendant la pause, la touche retrouve sa fonction normale. Tout enregistrement
+(maintien ou mains libres) s'arrête tout seul après 10 minutes (réglable).
 
-La touche est configurable (bouton « Changer la touche… »), utile si une autre
-app (ex. Wispr Flow) utilise déjà Verr Maj. Elle est identifiée par sa position
+La touche est configurable (« Changer la touche… »), utile si une autre app
+(ex. Wispr Flow) utilise déjà Verr Maj. Elle est identifiée par sa position
 physique (scan code), donc indépendante de la langue du clavier.
 
 ## Installation
 
-Pré-requis : Windows 10/11, **Python 3.14** installé avec le lanceur `py`
-(https://www.python.org/downloads/windows/), un micro.
+Pré-requis : Windows 10/11, **Python 3.14** avec le lanceur `py`
+(https://www.python.org/downloads/windows/), un micro. Carte graphique NVIDIA
+facultative (beaucoup plus rapide).
 
-1. Double-clique sur **`installer.bat`**. Il crée un environnement virtuel
-   `.venv` dans le dossier du projet et y installe les dépendances
-   (versions exactes : `requirements-lock.txt`). Rien n'est installé dans le
-   Python global. Une connexion Internet est nécessaire.
-2. Double-clique sur **`lancer.bat`**. La dictée s'active automatiquement dès
-   que le modèle est chargé (statut « Prêt »).
+1. Double-clique sur **`installer.bat`** : il crée un environnement virtuel
+   `.venv` dans le dossier du projet et y installe les dépendances (versions
+   exactes : `requirements-lock.txt`, dont cuBLAS pour le GPU, environ 915 Mo).
+   Rien n'est installé dans le Python global. Connexion Internet nécessaire.
+2. Double-clique sur **`lancer.bat`**. La dictée s'active dès que le modèle est
+   chargé (statut « Prêt »).
 
-Au premier lancement d'un modèle absent, celui-ci est téléchargé une seule fois
-dans `%USERPROFILE%\.cache\huggingface\hub` (« small » : 484 Mo). Ensuite, dictap
-ne se connecte plus à Internet.
+## Carte graphique ou processeur
 
-## Interface
+| Réglage « Calcul » | Comportement |
+|---|---|
+| **Automatique** (défaut) | Carte graphique NVIDIA si elle fonctionne, sinon processeur |
+| Carte graphique (GPU) | Idem, mais choix explicite |
+| Processeur (CPU) | Toujours le processeur |
 
-- **Statut** : chargement, prêt, écoute, transcription, pause, erreur (texte +
-  symbole + couleur), recopié dans le titre de la fenêtre. Jauge du micro pendant
-  l'enregistrement. Bouton Pause / Reprendre.
-- **Dernières dictées** : heure + texte, en mémoire seulement (effacées à la
-  fermeture). Entrée, Ctrl+C ou le bouton « Copier » copie la dictée sélectionnée.
-- **Réglages** (mémorisés) : micro + « Tester le micro (3 s) », touche de dictée,
-  neutralisation de la touche, modèle, langue, bip, restauration du
-  presse-papiers, délais, bouton « Ouvrir le dossier des journaux ».
+- Sur carte graphique : modèle **large-v3-turbo**, précision `int8_float16`,
+  beam 5 (environ 1,2 s par dictée, mesuré sur GTX 1660 SUPER).
+- Repli sur processeur : modèle **small**, `int8`, beam 5 (environ 1,9 s).
+- Au chargement, une vraie transcription de test vérifie la carte graphique.
+  En cas d'échec (pilote, mémoire, bibliothèque manquante), dictap passe sur le
+  processeur et affiche la raison. Si la carte échoue en pleine dictée, la même
+  dictée est retranscrite sur le processeur.
+- Chaque matériel garde son propre modèle.
 
 ### Choisir le modèle
+
+La liste ne change **rien** tant que tu ne valides pas (Entrée ou clic). Une
+confirmation est ensuite demandée :
+- modèle déjà présent : « Charger » (la dictée est indisponible quelques
+  secondes) ;
+- modèle absent : « Télécharger » ; barre de progression, bouton « Annuler le
+  téléchargement » ; tu peux continuer à dicter pendant le téléchargement.
 
 | Modèle | Taille | Usage |
 |---|---|---|
 | tiny | ~75 Mo | très rapide, précision faible |
-| base | ~145 Mo | rapide, phrases simples |
-| **small** | 484 Mo | bon compromis (défaut) |
-| medium | ~1,5 Go | nettement meilleur en français, plus lent |
+| base | 148 Mo | rapide, phrases simples |
+| small | 486 Mo | bon compromis sur processeur |
+| medium | 1,5 Go | meilleur en français, lent sur processeur |
+| **large-v3-turbo** | 1,6 Go | très précis, rapide sur carte graphique |
 | large-v3 | ~3,1 Go | le plus précis, le plus lent |
 
-(Tailles approximatives sauf « small », mesurée.)
+Après le premier téléchargement, dictap ne se connecte plus à Internet.
+
+## Collage et presse-papiers
+
+dictap utilise le **rendu différé** du presse-papiers Windows : il fournit le
+texte **au moment exact où l'application active le lit**, puis remet l'ancien
+contenu texte (désactivable). Conséquences :
+- plus de risque de coller un ancien texte, même dans une application lente ;
+- si rien n'est lu en 3 s, l'ancien contenu n'est pas restauré et la dictée
+  reste disponible (Ctrl+V) ;
+- si une autre application copie entre-temps, sa copie est conservée ;
+- un ancien contenu non textuel (image, fichiers) n'est pas restauré.
+
+Les dictées sont marquées pour être **exclues de l'historique Win+V et du
+presse-papiers cloud** (formats Microsoft dédiés).
+
+## Interface
+
+- **Statut** (texte + symbole + couleur), recopié dans le titre de la fenêtre ;
+  jauge du micro ; bouton Pause / Reprendre (focus initial).
+- **Dernières dictées** : heure + texte, en mémoire seulement. Entrée, Ctrl+C
+  ou « Copier » copie la dictée sélectionnée.
+- **Réglages** (enregistrés immédiatement, « ✓ Enregistré ») : micro + test 3 s,
+  touche, calcul, modèle, langue, bip, presse-papiers, délais, dossier des
+  journaux.
+- **Statistiques** : mots dictés, dictées, vitesse moyenne (mots par minute),
+  temps de parole, série de jours consécutifs et record ; par configuration
+  (dictées, temps moyen de transcription, délai moyen entre le relâchement de
+  la touche et le collage réel) ; 14 derniers jours. « Remettre à zéro » avec
+  confirmation. **Uniquement des nombres : jamais de texte.**
 
 ### Accessibilité
 
-- Tout se fait au clavier : Tab / Maj+Tab, Entrée, Espace, flèches ; focus
-  visible (bordure jaune clair) ; raccourcis Alt+M (micro), Alt+D (modèle),
+- Tout au clavier : Tab / Maj+Tab, Entrée, Espace, flèches ; focus visible
+  (bordure jaune clair) ; Alt+M (micro), Alt+C (calcul), Alt+D (modèle),
   Alt+L (langue), Alt+P (pause).
-- Les commandes sont exposées aux lecteurs d'écran (UI Automation) avec un rôle
-  et un nom (vérifié par lecture UI Automation) ; les changements de statut sont
-  envoyés au lecteur d'écran sous forme d'annonces (lecture par NVDA à confirmer).
-- Contrastes WCAG AA (texte ≥ 4,5:1, bordures et focus ≥ 3:1).
-- La fenêtre s'adapte à l'écran et défile si besoin (zoom Windows 125-150 %).
+- La molette ne modifie jamais une liste ou un champ qui n'a pas le focus.
+- Commandes exposées aux lecteurs d'écran (UI Automation) avec rôle et nom ;
+  changements de statut annoncés ; confirmations par boîtes de dialogue
+  natives (« Annuler » par défaut).
+- Contrastes WCAG AA ; la fenêtre s'adapte à l'écran et défile si besoin.
 
-La palette actuelle est **provisoire**.
+Palette et style **provisoires** (la direction artistique viendra plus tard).
 
 ## Fichiers de données
 
 Dans `%LOCALAPPDATA%\dictap\` :
 - `config.json` : réglages ;
-- `dictap.log` : journal (rotation 1 Mo × 3). **Le texte dicté n'y est jamais
-  écrit**, seulement des durées, longueurs et états.
-
-## Presse-papiers
-
-Pour coller, dictap place le texte dans le presse-papiers puis envoie Ctrl+V.
-Par défaut, l'ancien contenu **texte** est ensuite restauré (désactivable).
-Un contenu non textuel (image, fichiers) ne peut pas être restauré.
+- `stats.json` : statistiques (nombres et dates seulement) ;
+- `dictap.log` : journal (rotation 1 Mo × 3). Le texte dicté n'y est jamais
+  écrit ; pour chaque dictée : modèle, matériel, durées, température,
+  confiance, charge du processeur, délai de lecture par l'application cible.
 
 ## Dépannage
 
-- **Rien ne se passe** : lance `lancer_debug.bat` (console visible) et ouvre le
-  journal (bouton « Ouvrir le dossier des journaux »).
+- **Rien ne se passe** : lance `lancer_debug.bat` et ouvre le journal (bouton
+  « Ouvrir le dossier des journaux »).
 - **Le micro ne capte rien** : « Tester le micro (3 s) » en parlant ; vérifie
   Paramètres Windows > Confidentialité > Microphone.
+- **« Collage non confirmé »** : l'application n'a pas lu le presse-papiers ;
+  la dictée y est, fais Ctrl+V.
 - **Pas de collage dans une app lancée en administrateur** : Windows empêche une
-  app normale d'envoyer des touches à une app élevée. Lance dictap en
-  administrateur, ou colle à la main (le texte est dans le presse-papiers).
-- **Conflit avec une autre app sur Verr Maj** : change la touche dans les réglages.
+  app normale d'envoyer des touches à une app élevée.
+- **Conflit sur Verr Maj** avec une autre app : change la touche.
 - Mode console sans interface : `.venv\Scripts\python.exe dictap.py`.
 
 ## Développement
 
 - Tests : `.venv\Scripts\python.exe -m unittest discover -s tests -v`
+- Tests du vrai presse-papiers (sauvegardé puis remis) :
+  `set DICTAP_CLIPBOARD_TESTS=1` puis `.venv\Scripts\python.exe -m unittest tests.test_clipboard -v`
 - Architecture : le moteur (`dictap.py`) ne dépend d'aucune bibliothèque
   graphique ; l'interface lit sa file d'événements.
 
 | Fichier | Rôle |
 |---|---|
 | `interface.py` | Interface PySide6 (Qt 6) |
-| `dictap.py` | Moteur : touche, micro, transcription, collage |
+| `dictap.py` | Moteur : touche, micro, transcription, collage, statistiques |
 | `hotkey.py` | Automate des gestes + hook clavier par scan code |
 | `audio.py` | Micros, enregistrement, niveau, test |
-| `settings.py` | Réglages (`config.json`) |
+| `gpu.py` | Carte graphique : DLL NVIDIA, détection |
+| `models.py` | Modèles : cache, tailles, téléchargement annulable |
+| `clipboard_win.py` | Collage par rendu différé, exclusion Win+V / cloud |
+| `stats.py` | Statistiques (nombres seulement) |
+| `settings.py` | Réglages (`config.json`), écriture atomique |
 | `logsetup.py` | Journal (`dictap.log`) |
 | `tests/` | Tests unitaires |
 | `installer.bat` / `lancer.bat` / `lancer_debug.bat` | Installation et lancement |
@@ -121,11 +166,13 @@ Un contenu non textuel (image, fichiers) ne peut pas être restauré.
 ## Exécutable
 
 `build_exe.bat` génère `dist\dictap\dictap.exe` en mode **dossier** (`--onedir`) :
-les DLL Qt restent des fichiers séparés et remplaçables, comme le demande la
-licence LGPL v3 de Qt / PySide6. Distribue le dossier entier, qui contient
-`licenses\`. Cette génération n'a pas encore été testée.
+les DLL Qt restent des fichiers séparés et remplaçables (LGPL v3). Distribue le
+dossier entier (il contient `licenses\`). Non testé à ce jour.
+**À vérifier avant toute distribution : la licence de redistribution des DLL
+NVIDIA (cuBLAS).**
 
 ## Licences
 
 - Qt 6 / PySide6 : LGPL-3.0 (voir `licenses/`).
+- NVIDIA cuBLAS : licence NVIDIA (redistribution à vérifier).
 - faster-whisper, CTranslate2 et les autres dépendances : voir leurs paquets.
