@@ -375,6 +375,54 @@ class TestFinalPeriod(EngineTestCase):
         self.assertNotIn("essai", joined)                  # jamais le texte
 
 
+class TestBeep(unittest.TestCase):
+    """Bip joué par la sortie audio avec 250 ms de silence devant (veille Bluetooth)."""
+
+    def test_samples_start_with_silence_then_tone(self):
+        rate = 48000
+        s = dictap.beep_samples(880, 80, rate)
+        self.assertEqual(s.dtype, np.float32)
+        lead = int(rate * 0.25)
+        self.assertEqual(len(s), lead + int(rate * 0.080))
+        self.assertTrue(np.all(s[:lead] == 0))                   # 250 ms de silence
+        self.assertGreater(np.abs(s[lead:]).max(), 0.2)          # puis le son
+        self.assertLessEqual(np.abs(s).max(), dictap.BEEP_VOLUME + 1e-6)
+        self.assertLess(abs(s[lead]), 0.01)                      # fondus : pas de clic
+        self.assertLess(abs(s[-1]), 0.01)
+
+    def run_beep(self):
+        done = threading.Event()
+        real_thread = threading.Thread
+
+        def thread(*a, **kw):                  # exécute le bip, puis signale la fin
+            target = kw["target"]
+
+            def wrapped():
+                target()
+                done.set()
+            kw["target"] = wrapped
+            return real_thread(*a, **kw)
+        with mock.patch("dictap.threading.Thread", side_effect=thread):
+            dictap._beep(880, 80)
+        self.assertTrue(done.wait(2))
+
+    def test_sounddevice_used_first(self):
+        with mock.patch("dictap._play_beep_sounddevice") as sd_play, \
+                mock.patch("dictap._play_beep_winsound") as ws_play:
+            self.run_beep()
+        sd_play.assert_called_once_with(880, 80)
+        ws_play.assert_not_called()
+
+    def test_fallback_to_winsound_with_log(self):
+        dictap._beep_fallback_logged = False
+        with mock.patch("dictap._play_beep_sounddevice", side_effect=OSError("pas de sortie")), \
+                mock.patch("dictap._play_beep_winsound") as ws_play, \
+                self.assertLogs("dictap.engine", level="WARNING") as logs:
+            self.run_beep()
+        ws_play.assert_called_once_with(880, 80)
+        self.assertIn("repli sur winsound.Beep", "\n".join(logs.output))
+
+
 class TestCpuLoad(unittest.TestCase):
     def test_cpu_busy_percent(self):
         self.assertEqual(dictap._cpu_busy_percent((0, 0, 0), (50, 100, 100)), 75.0)

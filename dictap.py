@@ -119,14 +119,56 @@ def ensure_final_period(text, language):
     return text + "."
 
 
+BEEP_LEAD_SILENCE_S = 0.25   # réveille une enceinte Bluetooth en veille (sinon le bip
+                             # court est avalé : vérifié sur EDIFIER R1700BT)
+BEEP_VOLUME = 0.3
+BEEP_FADE_S = 0.005          # fondu d'entrée/sortie : pas de clic
+_beep_fallback_logged = False
+
+
+def beep_samples(freq, dur_ms, rate, lead_s=BEEP_LEAD_SILENCE_S):
+    """Silence puis son sinusoïdal (float32, mono), avec fondus."""
+    lead = np.zeros(int(rate * lead_s), dtype=np.float32)
+    n = int(rate * dur_ms / 1000)
+    tone = BEEP_VOLUME * np.sin(2 * np.pi * freq * np.arange(n) / rate)
+    fade = min(int(rate * BEEP_FADE_S), n // 2)
+    if fade:
+        ramp = np.linspace(0.0, 1.0, fade)
+        tone[:fade] *= ramp
+        tone[-fade:] *= ramp[::-1]
+    return np.concatenate([lead, tone.astype(np.float32)])
+
+
+def _play_beep_sounddevice(freq, dur_ms):
+    """Joue le bip sur la sortie par défaut de Windows (bloquant : appelé dans un thread)."""
+    import sounddevice as sd
+    rate = int(sd.query_devices(kind="output")["default_samplerate"])
+    with sd.OutputStream(samplerate=rate, channels=1, dtype="float32") as stream:
+        stream.write(beep_samples(freq, dur_ms, rate))
+    # La sortie du bloc attend la fin de la lecture (stop() vide les tampons).
+
+
+def _play_beep_winsound(freq, dur_ms):
+    import winsound
+    winsound.Beep(int(freq), int(dur_ms))
+
+
 def _beep(freq, dur_ms):
-    """Bip asynchrone (winsound.Beep est bloquant)."""
+    """Bip asynchrone : sortie audio par défaut, repli sur winsound.Beep."""
     def play():
+        global _beep_fallback_logged
         try:
-            import winsound
-            winsound.Beep(int(freq), int(dur_ms))
+            _play_beep_sounddevice(freq, dur_ms)
+            return
         except Exception:
-            log.debug("Bip impossible", exc_info=True)
+            if not _beep_fallback_logged:
+                log.warning("Bip par la sortie audio impossible : repli sur winsound.Beep",
+                            exc_info=True)
+                _beep_fallback_logged = True
+        try:
+            _play_beep_winsound(freq, dur_ms)
+        except Exception:
+            log.warning("Bip impossible (winsound.Beep)", exc_info=True)
     threading.Thread(target=play, name="beep", daemon=True).start()
 
 
@@ -512,7 +554,7 @@ class DictapEngine:
         samples = self._recorder.stop()
         t_stopped = time.monotonic()
         if self.settings["beep"]:
-            _beep(660, 60)
+            _beep(660, 80)
         duration = samples.size / audio.SAMPLE_RATE
         log.info("Enregistrement terminé (%s, %.1f s, pic %.3f)",
                  self._rec_mode, duration, self._recorder.peak)

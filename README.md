@@ -17,6 +17,10 @@ reste en mémoire et n'est jamais écrit sur le disque.
 | Touche pendant le chargement d'un modèle | Ignorée, avec un message |
 | **Alt+P** dans la fenêtre | Pause / Reprendre |
 
+Les bips (aigu au démarrage, plus bas à l'arrêt, grave à l'annulation) sont
+joués sur la sortie audio par défaut de Windows, précédés de 0,25 s de silence :
+sans cela, une enceinte Bluetooth en veille avale les sons courts.
+
 Pendant la pause, la touche retrouve sa fonction normale. Tout enregistrement
 (maintien ou mains libres) s'arrête tout seul après 10 minutes (réglable).
 
