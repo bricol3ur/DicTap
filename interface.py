@@ -1,5 +1,5 @@
 """
-interface.py - interface graphique de dictap (PySide6 / QtWidgets).
+interface.py - interface graphique de DicTap (PySide6 / QtWidgets).
 
   - La dictée démarre automatiquement (modèle préchargé).
   - Bouton Pause / Reprendre (Alt+P), focus initial sur ce bouton.
@@ -39,7 +39,7 @@ from PySide6.QtGui import (QAccessible, QColor, QFont, QIcon, QKeySequence,
 from PySide6.QtWidgets import (QAbstractItemView, QAbstractSpinBox, QApplication, QCheckBox,
                                QComboBox, QDialog, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout,
                                QHeaderView, QLabel, QMainWindow, QMessageBox, QPlainTextEdit,
-                               QProgressBar, QPushButton, QScrollArea, QSpinBox, QTableWidget,
+                               QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QTableWidget,
                                QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
 try:
@@ -110,6 +110,11 @@ QPushButton#primary {{
     padding: 10px; border: 2px solid {PRIMARY};
 }}
 QPushButton#primary:hover {{ background: {PRIMARY_HOVER}; }}
+QPushButton#summary {{
+    background: transparent; color: {MUTED}; text-align: left; font-size: 12pt;
+    border: 2px solid transparent; padding: 4px 8px; min-height: 24px;
+}}
+QPushButton#summary:hover {{ background: {BUTTON_HOVER}; color: {TEXT}; }}
 QComboBox, QDoubleSpinBox, QSpinBox, QPlainTextEdit, QTableWidget {{
     background: {FIELD}; border: 2px solid {BORDER}; border-radius: 4px; padding: 3px 6px;
 }}
@@ -135,7 +140,7 @@ QTabBar::tab:hover:!selected {{ background: {BUTTON_HOVER}; }}
 QTabBar:focus {{ border: 2px solid {FOCUS}; }}
 QCheckBox {{ spacing: 8px; padding: 3px; border: 2px solid transparent; border-radius: 4px; }}
 
-QPushButton:focus, QPushButton#primary:focus, QComboBox:focus, QDoubleSpinBox:focus,
+QPushButton:focus, QPushButton#primary:focus, QPushButton#summary:focus, QComboBox:focus, QDoubleSpinBox:focus,
 QSpinBox:focus, QPlainTextEdit:focus, QTableWidget:focus, QCheckBox:focus {{
     border: 2px solid {FOCUS};
 }}
@@ -239,6 +244,33 @@ class ReadOnlyTable(QTableWidget):
                 if c > 0:
                     item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                 self.setItem(r, c, item)
+
+
+class SummaryButton(QPushButton):
+    """
+    Ligne de rappel cliquable (langue · modèle · micro) : texte raccourci avec « … » si la
+    fenêtre est étroite, jamais plus large que la page ; le nom accessible garde le texte
+    complet.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("summary")
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self._full = ""
+
+    def set_full_text(self, text):
+        self._full = text
+        self.setAccessibleName(f"Réglages actuels : {text}")
+        self._elide()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._elide()
+
+    def _elide(self):
+        avail = max(40, self.width() - 24)
+        self.setText(self.fontMetrics().elidedText(self._full, Qt.ElideRight, avail))
 
 
 # ======================================================================
@@ -384,13 +416,13 @@ def shortcut_rows(hotkey_label):
 
 class SettingsDialog(QDialog):
     """
-    Fenêtre modale « Paramètres — dictap », créée une fois (elle se souvient du dernier
+    Fenêtre modale « Paramètres — DicTap », créée une fois (elle se souvient du dernier
     onglet) : Réglages, Statistiques, Raccourcis. Un seul bouton « Fermer » + Échap.
     """
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Paramètres — dictap")
+        self.setWindowTitle("Paramètres — DicTap")
         self.setModal(True)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 12, 14, 14)
@@ -500,7 +532,7 @@ class MainWindow(QMainWindow):
         self._status_text = ""
         self._download = None          # {"model", "key", "announced": set()}
 
-        self.setWindowTitle("dictap")
+        self.setWindowTitle("DicTap")
         try:
             self.setWindowIcon(QIcon(resource_path("dictap.ico")))
         except Exception:
@@ -558,7 +590,7 @@ class MainWindow(QMainWindow):
         root.setSpacing(10)
 
         # --- En-tête
-        title = QLabel("dictap")
+        title = QLabel("DicTap")
         title.setObjectName("appTitle")
         subtitle = QLabel("Dictée locale par Whisper · rien ne quitte ton PC")
         subtitle.setObjectName("muted")
@@ -585,6 +617,10 @@ class MainWindow(QMainWindow):
         self.status_label.setObjectName("status")
         self.status_label.setWordWrap(True)     # un statut long passe à la ligne, il n'élargit pas la page
         self.status_label.setFocusPolicy(Qt.NoFocus)   # texte, pas une commande
+        self.summary_btn = SummaryButton()
+        self.summary_btn.setAccessibleDescription(
+            "Active pour ouvrir les paramètres : langue, modèle et micro.")
+        self.summary_btn.setToolTip("Ouvrir les paramètres (Ctrl+virgule)")
         self.hint_label = QLabel()
         self.hint_label.setObjectName("mainHint")
         self.hint_label.setWordWrap(True)
@@ -610,6 +646,7 @@ class MainWindow(QMainWindow):
         self.pause_btn.setToolTip("Alt+P")
 
         sl.addWidget(self.status_label)
+        sl.addWidget(self.summary_btn)
         sl.addWidget(self.hint_label)
         sl.addWidget(self.notice_label)
         sl.addLayout(level_row)
@@ -892,10 +929,12 @@ class MainWindow(QMainWindow):
         self.hold_spin.setValue(s["hold_threshold_s"])
         self.tap_spin.setValue(s["double_tap_window_s"])
         self.max_spin.setValue(max(1, round(s["max_recording_s"] / 60)))
+        self._refresh_summary()
 
     def _connect_signals(self):
         self.pause_btn.clicked.connect(self._on_pause_clicked)
         self.settings_btn.clicked.connect(self._open_settings)
+        self.summary_btn.clicked.connect(self._open_settings)
         self.copy_btn.clicked.connect(self._copy_selected)
         self.history.copy_requested.connect(self._copy_selected)
         self.history.itemSelectionChanged.connect(self._on_history_selection)
@@ -924,6 +963,7 @@ class MainWindow(QMainWindow):
         que la fenêtre ne se redimensionne ni ne fasse apparaître de barre de défilement
         quand le texte change (téléchargement du modèle, enregistrement...).
         """
+        self.summary_btn.setFixedHeight(36)
         for label, lines in ((self.status_label, 2), (self.hint_label, 3)):
             label.ensurePolished()
             label.setMinimumHeight(label.fontMetrics().lineSpacing() * lines + 6)
@@ -965,7 +1005,7 @@ class MainWindow(QMainWindow):
         self.status_label.setStyleSheet(f"color: {color};")
         self.status_label.setAccessibleName(f"Statut : {text}")
         self.hint_label.setText(hint)
-        self.setWindowTitle(f"dictap — {text}")
+        self.setWindowTitle(f"DicTap — {text}")
         # Lu par NVDA quand le focus arrive sur Pause (premier élément)
         self.pause_btn.setAccessibleDescription(
             f"Statut : {text}. {hint} Raccourci Alt+P.")
@@ -1030,11 +1070,13 @@ class MainWindow(QMainWindow):
     def _handle_event(self, ev):
         kind = ev["type"]
         if kind == "loading":
+            self._refresh_summary()
             where = "carte graphique" if ev.get("device") == "cuda" else "processeur"
             self._set_status("loading", f"Chargement du modèle {ev['model']}…",
                              f"Sur le {where} ({_size_text(ev.get('size_mb'))}). La touche est "
                              "ignorée pendant le chargement.")
         elif kind == "ready":
+            self._refresh_summary()
             self._recording = False
             self._paused = False
             self.level_bar.reset()
@@ -1114,7 +1156,7 @@ class MainWindow(QMainWindow):
             self._set_status("error", "Erreur", ev["message"])
             if ev.get("fatal"):
                 QMessageBox.critical(
-                    self, "dictap — erreur",
+                    self, "DicTap — erreur",
                     f"{ev['message']}\n\nDétails dans le journal :\n{self.log_path}")
 
     # ------------------------------------------------------------------
@@ -1131,6 +1173,17 @@ class MainWindow(QMainWindow):
         else:
             self.engine.pause()
 
+    def _refresh_summary(self):
+        """Ligne de rappel : « Français · large-v3-turbo · RODE NT-USB »."""
+        s = self.settings
+        lang = next((name for name, code in LANGUAGES if code == s["language"]), "Langue ?")
+        try:
+            model = s[self.engine.active_model_key()]
+        except Exception:
+            model = "?"
+        mic = s["mic_name"] or audio.default_input_name() or "micro par défaut"
+        self.summary_btn.set_full_text(f"{lang} · {model} · {mic}")
+
     def _apply(self, **changes):
         try:
             self.engine.set_config(**changes)
@@ -1143,6 +1196,7 @@ class MainWindow(QMainWindow):
             self._notice(f"Impossible d'enregistrer les réglages : {exc}")
             return False
         self._show_saved()
+        self._refresh_summary()
         return True
 
     def _apply_timings(self):
@@ -1282,7 +1336,7 @@ class MainWindow(QMainWindow):
         info = self.engine.model_info(name)
         size = _size_text(info["size_mb"])
         if info["cached"]:
-            ok = self._ask("dictap — changer de modèle",
+            ok = self._ask("DicTap — changer de modèle",
                            f"Charger le modèle « {name} » ({size}, déjà sur ce PC) ?\n\n"
                            "La dictée sera indisponible pendant le chargement "
                            "(quelques secondes).", "Charger")
@@ -1291,7 +1345,7 @@ class MainWindow(QMainWindow):
             else:
                 self._sync_model_combo()
             return
-        ok = self._ask("dictap — télécharger un modèle",
+        ok = self._ask("DicTap — télécharger un modèle",
                        f"Le modèle « {name} » ({size}) n'est pas sur ce PC.\n\n"
                        "Le télécharger maintenant (connexion Internet nécessaire), puis le "
                        "charger ? Tu peux continuer à dicter pendant le téléchargement.",
@@ -1309,7 +1363,7 @@ class MainWindow(QMainWindow):
         if self._download is not None:
             return
         key = "model_gpu" if ev.get("device") == "cuda" else "model_cpu"
-        if self._ask("dictap — modèle absent",
+        if self._ask("DicTap — modèle absent",
                      f"Le modèle « {name} » ({_size_text(ev.get('size_mb'))}) n'est pas sur "
                      "ce PC. Le télécharger maintenant (connexion Internet nécessaire) ?",
                      "Télécharger"):
@@ -1419,7 +1473,7 @@ class MainWindow(QMainWindow):
             for d in snap["days"]])
 
     def _on_stats_reset(self):
-        if not self._ask("dictap — statistiques",
+        if not self._ask("DicTap — statistiques",
                          "Remettre à zéro toutes les statistiques ?\n\n"
                          "Totaux, séries, historique par jour et chiffres par configuration "
                          "seront effacés. Cette action est définitive.", "Remettre à zéro"):
@@ -1517,7 +1571,7 @@ def main():
         log.critical("Erreur au démarrage", exc_info=True)
         try:
             app = QApplication.instance() or QApplication(sys.argv)
-            QMessageBox.critical(None, "dictap — erreur au démarrage",
+            QMessageBox.critical(None, "DicTap — erreur au démarrage",
                                  f"{exc}\n\nDétails dans le journal :\n"
                                  f"{app_data_dir() / 'dictap.log'}")
         except Exception:

@@ -82,6 +82,32 @@ class HistorySelectionTests(unittest.TestCase):
     def row_text(self, row):
         return self.win.history.item(row, 1).data(Qt.UserRole)
 
+    # --- ligne de rappel (langue · modèle · micro)
+    def test_summary_line_shows_language_model_and_mic(self):
+        full = self.win.summary_btn._full
+        self.assertTrue(full.startswith("Français · "), full)
+        self.assertIn(self.settings[self.win.engine.active_model_key()], full)
+        self.assertIn(full, self.win.summary_btn.accessibleName())
+
+    def test_summary_line_follows_language_and_mic_changes(self):
+        self.win.lang_combo.setCurrentIndex(
+            self.win.lang_combo.findData("en"))
+        self.assertTrue(self.win.summary_btn._full.startswith("Anglais · "))
+        self.win._apply(mic_name="RODE NT-USB")
+        self.assertTrue(self.win.summary_btn._full.endswith(" · RODE NT-USB"))
+
+    def test_summary_line_is_a_button_that_opens_settings(self):
+        self.assertTrue(self.win.summary_btn.isEnabled())
+        self.assertNotEqual(self.win.summary_btn.focusPolicy(), Qt.NoFocus)
+        self.assertIn("paramètres", self.win.summary_btn.accessibleDescription())
+
+    def test_summary_line_never_widens_the_page(self):
+        self.win._apply(mic_name="Un micro au nom vraiment très très long " * 4)
+        self.win.show()
+        APP.processEvents()
+        self.assertEqual(self.win.scroll.horizontalScrollBar().maximum(), 0)
+        self.assertTrue(self.win.summary_btn.text().endswith("…"))
+
     # --- tests
     def test_new_dictation_replaces_old_selection(self):
         self.dictate("15:24:00", "premier")

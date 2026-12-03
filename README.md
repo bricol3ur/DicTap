@@ -1,4 +1,4 @@
-# dictap — dictée locale pour Windows
+# DicTap — dictée locale pour Windows
 
 Maintiens **Verr Maj** pour parler, relâche : le texte est transcrit puis collé
 dans l'application active. La transcription (Whisper, via faster-whisper) tourne
