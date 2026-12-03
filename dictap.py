@@ -58,6 +58,7 @@ from ctypes import wintypes
 import numpy as np
 
 import audio
+import clipboard_win
 import gpu
 import models
 from hotkey import Action, HotkeyFSM, HotkeyListener, capture_next_key
@@ -72,26 +73,14 @@ COMPUTE = {"cuda": "int8_float16", "cpu": "int8"}   # mesuré : int8_float16 3-4
                                                     # que float16 sur GTX 1660 SUPER
 
 MIN_DURATION_S = 0.25        # en dessous : appui trop court, rien à transcrire
-PASTE_DELAY_S = 0.05         # laisse le presse-papiers se mettre à jour
-RESTORE_DELAY_S = 0.40       # remplacé au palier 4.2 (rendu différé)
+PASTE_CONFIRM_TIMEOUT_S = 3.0   # sans lecture par la cible : pas de restauration
+RESTORE_GRACE_S = 0.30          # marge entre la lecture par la cible et la restauration
 LOAD_WAIT_TIMEOUT_S = 180
-
-_CF_UNICODETEXT = 13
 
 
 # ----------------------------------------------------------------------
 #  Utilitaires Windows
 # ----------------------------------------------------------------------
-def _clipboard_has_non_text():
-    """True si le presse-papiers contient quelque chose qui n'est pas du texte."""
-    try:
-        user32 = ctypes.windll.user32
-        return (user32.CountClipboardFormats() > 0
-                and not user32.IsClipboardFormatAvailable(_CF_UNICODETEXT))
-    except Exception:
-        return False
-
-
 def _system_times():
     """(idle, kernel, user) en unités de 100 ns, ou None."""
     idle, kernel, user = wintypes.FILETIME(), wintypes.FILETIME(), wintypes.FILETIME()
@@ -175,6 +164,9 @@ class DictapEngine:
         # Téléchargement
         self._downloader = None
 
+        # Presse-papiers (rendu différé), créé au premier collage
+        self._clipboard = None
+
         gpu.setup_cuda_dll_paths()
 
     # ==================================================================
@@ -251,6 +243,9 @@ class DictapEngine:
         self._worker.join(timeout)
         self._tjobs.put(None)
         self._transcriber.join(timeout)
+        if self._clipboard is not None:
+            self._clipboard.close()    # fournit à Windows une dictée promise non lue
+            self._clipboard = None
         self._worker = None
         log.info("Moteur arrêté.")
 
@@ -700,41 +695,33 @@ class DictapEngine:
                            "compute": desc["compute"], "beam": beam})
 
     def _paste(self, text):
-        """Colle le texte. Retourne l'instant (monotone) du collage, ou None."""
+        """
+        Colle le texte par rendu différé (clipboard_win). Retourne l'instant
+        (monotone) où l'application cible a LU le texte, ou None.
+        """
         import keyboard
-        import pyperclip
 
-        restore = self.settings["restore_clipboard"]
-        previous = None
-        if restore:
-            if _clipboard_has_non_text():
-                log.info("Presse-papiers non textuel (image, fichiers...) : "
-                         "il ne pourra pas être restauré.")
-            else:
-                try:
-                    previous = pyperclip.paste()
-                except Exception:
-                    log.exception("Lecture du presse-papiers impossible")
-
-        pyperclip.copy(text)
-        time.sleep(PASTE_DELAY_S)
+        if self._clipboard is None:
+            self._clipboard = clipboard_win.DelayedClipboard()
         try:
-            keyboard.send("ctrl+v")
+            res = self._clipboard.paste(
+                text, lambda: keyboard.send("ctrl+v"),
+                restore=self.settings["restore_clipboard"],
+                timeout=PASTE_CONFIRM_TIMEOUT_S, grace=RESTORE_GRACE_S)
         except Exception:
-            log.exception("Envoi de Ctrl+V impossible")
-            self._emit("warning", message="Collage automatique impossible : "
-                                          "le texte est dans le presse-papiers (Ctrl+V).")
+            log.exception("Collage impossible")
+            self._emit("warning", message="Collage automatique impossible. "
+                                          "Utilise le bouton Copier de l'historique.")
             return None
-        t_sent = time.monotonic()
-
-        if previous:
-            time.sleep(RESTORE_DELAY_S)
-            try:
-                if pyperclip.paste() == text:
-                    pyperclip.copy(previous)
-            except Exception:
-                log.exception("Restauration du presse-papiers impossible")
-        return t_sent
+        if res.previous_kind == "other" and self.settings["restore_clipboard"]:
+            log.info("Ancien presse-papiers non textuel (image, fichiers...) : non restauré.")
+        if res.lost:
+            log.info("Une autre application a copié pendant le collage : pas de restauration.")
+        if not res.rendered:
+            self._emit("warning", message="Collage non confirmé : la dictée est dans le "
+                                          "presse-papiers, Ctrl+V pour la coller.")
+            return None
+        return res.t_render
 
 
 # ======================================================================
