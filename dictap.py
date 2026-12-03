@@ -161,13 +161,15 @@ def beep_samples(freq, dur_ms, rate, lead_s=BEEP_LEAD_SILENCE_S):
 # Flux de sortie gardé ouvert entre deux sons : ouvrir puis fermer un flux à chaque
 # bip donnait un silence intermittent (vérifié en réel : flux ouvert = 3 bips sur 3,
 # flux ouvert/fermé ou sd.play = aucun). Fermé après quelques secondes d'inactivité.
-SOUND_IDLE_CLOSE_S = 30.0
+SOUND_IDLE_CLOSE_S = 30.0    # fermeture après 30 s sans son ni dictée en cours
 SOUND_TAIL_S = 0.2           # silence final : vide les tampons avant la suite
+SOUND_KEEPALIVE_S = 0.05     # blocs de silence écrits en continu : l'enceinte Bluetooth
+                             # ne se rendort pas entre le bip de début et celui de collage
 _sound_lock = threading.Lock()
 _sound_stream = None
 _sound_rate = 0
 _sound_last = 0.0
-_sound_timer = None
+_sound_busy = lambda: False  # remplacé par le moteur : enregistrement/transcription en cours
 
 
 def _close_sound_stream_locked():
@@ -181,28 +183,33 @@ def _close_sound_stream_locked():
 
 
 def close_sound_stream():
-    """Ferme le flux sonore (arrêt du moteur ou inactivité)."""
-    global _sound_timer
+    """Ferme le flux sonore (arrêt du moteur) ; le fil de silence s'arrête seul."""
     with _sound_lock:
-        if _sound_timer is not None:
-            _sound_timer.cancel()
-            _sound_timer = None
         _close_sound_stream_locked()
 
 
-def _sound_idle_check():
-    global _sound_timer
-    with _sound_lock:
-        _sound_timer = None
-        left = SOUND_IDLE_CLOSE_S - (time.monotonic() - _sound_last)
-        if _sound_stream is None:
-            return
-        if left > 0:
-            _sound_timer = threading.Timer(left, _sound_idle_check)
-            _sound_timer.daemon = True
-            _sound_timer.start()
-        else:
-            _close_sound_stream_locked()
+def _sound_keepalive(stream, rate):
+    """Écrit du silence tant que `stream` est le flux courant ; le ferme après inactivité."""
+    silence = np.zeros(int(rate * SOUND_KEEPALIVE_S), dtype=np.float32)
+    while True:
+        with _sound_lock:
+            if _sound_stream is not stream:
+                return
+            if (time.monotonic() - _sound_last >= SOUND_IDLE_CLOSE_S
+                    and not _sound_busy()):
+                _close_sound_stream_locked()
+                return
+            try:
+                stream.write(silence)
+            except Exception:
+                _close_sound_stream_locked()
+                return
+        time.sleep(0.005)        # laisse la main à un son en attente
+
+
+def _start_sound_keepalive(stream, rate):
+    threading.Thread(target=_sound_keepalive, args=(stream, rate),
+                     name="sound-keepalive", daemon=True).start()
 
 
 def _play_sounddevice(segments):
@@ -211,27 +218,28 @@ def _play_sounddevice(segments):
     Réouvre le flux une fois s'il a échoué (périphérique changé) ; sinon lève l'erreur.
     """
     import sounddevice as sd
-    global _sound_stream, _sound_rate, _sound_last, _sound_timer
+    global _sound_stream, _sound_rate, _sound_last
     with _sound_lock:
         for attempt in (0, 1):
             try:
-                if _sound_stream is None:
+                fresh = _sound_stream is None
+                if fresh:
                     _sound_rate = int(sd.query_devices(kind="output")["default_samplerate"])
                     _sound_stream = sd.OutputStream(samplerate=_sound_rate, channels=1,
                                                     dtype="float32")
                     _sound_stream.start()
-                _sound_stream.write(tone_samples(segments, _sound_rate))
+                # Silence de tête seulement à l'ouverture : ensuite le flux est alimenté.
+                lead = BEEP_LEAD_SILENCE_S if fresh else 0.0
+                _sound_stream.write(tone_samples(segments, _sound_rate, lead))
                 _sound_stream.write(np.zeros(int(_sound_rate * SOUND_TAIL_S), dtype=np.float32))
+                if fresh:
+                    _start_sound_keepalive(_sound_stream, _sound_rate)
                 break
             except Exception:
                 _close_sound_stream_locked()
                 if attempt:
                     raise
         _sound_last = time.monotonic()
-        if _sound_timer is None:
-            _sound_timer = threading.Timer(SOUND_IDLE_CLOSE_S, _sound_idle_check)
-            _sound_timer.daemon = True
-            _sound_timer.start()
 
 
 def _play_winsound(segments):
@@ -307,6 +315,8 @@ class DictapEngine:
         self._recorder = audio.Recorder(on_level=self._on_level)
         self._rec_mode = None
         self._busy_transcribing = 0
+        global _sound_busy
+        _sound_busy = lambda: self._recorder.is_active or self._busy_transcribing > 0
         self._busy_lock = threading.Lock()
 
         # Téléchargement
@@ -629,6 +639,8 @@ class DictapEngine:
     def _start_recording(self, mode):
         if self._paused or self._recorder.is_active:
             return
+        if mode == "handsfree":         # en maintien : aucun son (il tomberait sur la parole)
+            self._signal("start")       # avant l'ouverture du micro : au plus près du geste
         mic_name = self.settings["mic_name"]
         try:
             device = audio.resolve_device(mic_name)
@@ -645,8 +657,6 @@ class DictapEngine:
             self._signal("error")
             return
         self._rec_mode = mode
-        if mode == "handsfree":         # en maintien : aucun son (il tomberait sur la parole)
-            self._signal("start")
         log.info("Enregistrement démarré (%s)", mode)
         self._emit("recording", mode=mode)
 

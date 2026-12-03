@@ -413,9 +413,10 @@ class TestBeep(unittest.TestCase):
         dictap.close_sound_stream()
         stream = mock.Mock()
         fake = self._fake_sd([stream])
-        with mock.patch.dict("sys.modules", {"sounddevice": fake}):
+        with mock.patch.dict("sys.modules", {"sounddevice": fake}),                 mock.patch("dictap._start_sound_keepalive") as keep:
             dictap._play_sounddevice(dictap.SOUNDS["pasted"])
             dictap._play_sounddevice(dictap.SOUNDS["start"])
+            keep.assert_called_once()                                # un seul fil de silence
             self.assertEqual(fake.OutputStream.call_count, 1)        # ouvert une seule fois
             stream.start.assert_called_once()
             self.assertEqual(stream.write.call_count, 4)             # son + silence final, x2
@@ -427,7 +428,7 @@ class TestBeep(unittest.TestCase):
         bad, good = mock.Mock(), mock.Mock()
         bad.write.side_effect = OSError("périphérique changé")
         fake = self._fake_sd([bad, good])
-        with mock.patch.dict("sys.modules", {"sounddevice": fake}):
+        with mock.patch.dict("sys.modules", {"sounddevice": fake}),                 mock.patch("dictap._start_sound_keepalive"):
             dictap._play_sounddevice(dictap.SOUNDS["pasted"])
             bad.close.assert_called_once()
             self.assertEqual(good.write.call_count, 2)
@@ -439,10 +440,25 @@ class TestBeep(unittest.TestCase):
         for s in streams:
             s.write.side_effect = OSError("pas de sortie")
         fake = self._fake_sd(streams)
-        with mock.patch.dict("sys.modules", {"sounddevice": fake}):
+        with mock.patch.dict("sys.modules", {"sounddevice": fake}),                 mock.patch("dictap._start_sound_keepalive"):
             with self.assertRaises(OSError):
                 dictap._play_sounddevice(dictap.SOUNDS["pasted"])
         dictap.close_sound_stream()
+
+    def test_keepalive_closes_stream_after_idle_unless_busy(self):
+        dictap.close_sound_stream()
+        stream = mock.Mock()
+        fake = self._fake_sd([stream])
+        busy = [True]
+        with mock.patch.dict("sys.modules", {"sounddevice": fake}),                 mock.patch("dictap._start_sound_keepalive"),                 mock.patch("dictap._sound_busy", lambda: busy[0]),                 mock.patch("dictap.SOUND_IDLE_CLOSE_S", 0.0),                 mock.patch("dictap.SOUND_KEEPALIVE_S", 0.001):
+            dictap._play_sounddevice(dictap.SOUNDS["pasted"])
+            t = threading.Thread(target=dictap._sound_keepalive, args=(stream, 48000))
+            t.start(); time.sleep(0.05)
+            self.assertTrue(t.is_alive())                       # dictée en cours : reste ouvert
+            busy[0] = False
+            t.join(2)
+            self.assertFalse(t.is_alive())
+        stream.close.assert_called_once()
 
     def run_sound(self, name):
         done = threading.Event()
