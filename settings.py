@@ -6,6 +6,7 @@ Les réglages sont stockés dans %LOCALAPPDATA%\\dictap\\config.json.
     pendant l'écriture ne peut pas laisser un fichier à moitié écrit.
   - Lecture tolérante : une valeur invalide est remplacée par sa valeur par
     défaut et signalée dans le journal ; un fichier illisible est ignoré.
+  - Migration des anciennes clés (schéma 1 -> 2).
 
 Ce module ne dépend ni de l'interface ni du moteur.
 """
@@ -21,10 +22,11 @@ log = logging.getLogger(__name__)
 
 APP_NAME = "dictap"
 CONFIG_FILENAME = "config.json"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
-MODEL_SIZES = ("tiny", "base", "small", "medium", "large-v3")
+MODEL_SIZES = ("tiny", "base", "small", "medium", "large-v3-turbo", "large-v3")
 LANGUAGES = (None, "fr", "en", "es", "de", "it", "pt")   # None = détection auto
+DEVICES = ("auto", "cuda", "cpu")
 
 DEFAULTS = {
     "hotkey_scan_code":    58,          # Verr Maj
@@ -32,9 +34,12 @@ DEFAULTS = {
     "suppress_hotkey":     True,        # neutralise la fonction normale de la touche
     "hold_threshold_s":    0.20,        # appui maintenu -> push-to-talk
     "double_tap_window_s": 0.35,        # délai max entre deux appuis -> mains libres
-    "handsfree_max_s":     600,         # arrêt auto du mode mains libres (10 min)
+    "max_recording_s":     600,         # arrêt auto d'un enregistrement (10 min)
     "mic_name":            None,        # None = micro par défaut de Windows
-    "model_size":          "small",
+    "device":              "auto",      # auto | cuda | cpu
+    "model_gpu":           "large-v3-turbo",
+    "model_cpu":           "small",
+    "beam_size":           5,
     "language":            "fr",
     "beep":                True,
     "restore_clipboard":   True,
@@ -48,6 +53,25 @@ def app_data_dir() -> Path:
     path = Path(base) / APP_NAME
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def atomic_write_json(path, payload):
+    """Écrit `payload` en JSON : fichier temporaire du même dossier, fsync, os.replace."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix="." + path.stem + "-", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def _is_bool(v):
@@ -68,9 +92,12 @@ VALIDATORS = {
     "suppress_hotkey":     _is_bool,
     "hold_threshold_s":    _is_num_in(0.05, 2.0),
     "double_tap_window_s": _is_num_in(0.10, 1.5),
-    "handsfree_max_s":     _is_num_in(10, 3600),
+    "max_recording_s":     _is_num_in(10, 3600),
     "mic_name":            lambda v: v is None or (isinstance(v, str) and 0 < len(v) <= 200),
-    "model_size":          lambda v: v in MODEL_SIZES,
+    "device":              lambda v: v in DEVICES,
+    "model_gpu":           lambda v: v in MODEL_SIZES,
+    "model_cpu":           lambda v: v in MODEL_SIZES,
+    "beam_size":           _is_int_in(1, 10),
     "language":            lambda v: v in LANGUAGES,
     "beep":                _is_bool,
     "restore_clipboard":   _is_bool,
@@ -78,16 +105,29 @@ VALIDATORS = {
 }
 assert set(VALIDATORS) == set(DEFAULTS)
 
+# Anciennes clés : renommées (valeur conservée) ou abandonnées.
+RENAMED_KEYS = {"handsfree_max_s": "max_recording_s"}
+DROPPED_KEYS = {"model_size"}   # remplacé par model_gpu / model_cpu (défauts validés)
+
 
 def validate(data):
     """
-    Fusionne `data` avec les valeurs par défaut.
+    Fusionne `data` avec les valeurs par défaut (après migration).
     Retourne (réglages_valides, liste_des_clés_rejetées).
     """
     values = dict(DEFAULTS)
     rejected = []
     if not isinstance(data, dict):
         return values, ["<racine>"]
+    data = dict(data)
+    for old, new in RENAMED_KEYS.items():
+        if old in data:
+            value = data.pop(old)
+            data.setdefault(new, value)
+            log.info("Réglage migré : %s -> %s", old, new)
+    for old in DROPPED_KEYS & set(data):
+        data.pop(old)
+        log.info("Ancien réglage ignoré : %s", old)
     for key, value in data.items():
         if key == "schema_version":
             continue
@@ -152,20 +192,6 @@ class Settings:
         self.save()
 
     def save(self):
-        """Écriture atomique : fichier temporaire dans le même dossier, puis os.replace."""
         with self._lock:
             payload = {"schema_version": SCHEMA_VERSION, **self._values}
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(prefix=".config-", suffix=".tmp", dir=self.path.parent)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(payload, f, ensure_ascii=False, indent=2)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp, self.path)
-        except BaseException:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            raise
+        atomic_write_json(self.path, payload)

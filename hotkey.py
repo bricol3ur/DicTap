@@ -89,18 +89,18 @@ class HotkeyFSM:
     """
 
     def __init__(self, hold_threshold_s=0.20, double_tap_window_s=0.35,
-                 handsfree_max_s=600.0):
-        self.set_timings(hold_threshold_s, double_tap_window_s, handsfree_max_s)
+                 max_recording_s=600.0):
+        self.set_timings(hold_threshold_s, double_tap_window_s, max_recording_s)
         self.state = State.IDLE
         self._key_down = False
         self._down_at = None
         self._last_tap_up_at = None
         self._rec_started_at = None
 
-    def set_timings(self, hold_threshold_s, double_tap_window_s, handsfree_max_s):
+    def set_timings(self, hold_threshold_s, double_tap_window_s, max_recording_s):
         self.hold_threshold_s = float(hold_threshold_s)
         self.double_tap_window_s = float(double_tap_window_s)
-        self.handsfree_max_s = float(handsfree_max_s)
+        self.max_recording_s = float(max_recording_s)   # maintien ET mains libres
 
     @property
     def is_recording(self):
@@ -180,10 +180,10 @@ class HotkeyFSM:
             self._rec_started_at = t
             return [Action.START_PTT]
 
-        if (self.state == State.HANDSFREE
-                and t - self._rec_started_at >= self.handsfree_max_s):
-            log.info("Mains libres : durée max atteinte (%.0f s), arrêt auto.",
-                     self.handsfree_max_s)
+        if self.is_recording and t - self._rec_started_at >= self.max_recording_s:
+            log.info("Durée max d'enregistrement atteinte (%.0f s, %s) : arrêt auto.",
+                     self.max_recording_s, self.state.value)
+            # En maintien, la touche est encore enfoncée : son relâchement sera ignoré.
             self.state = State.WAIT_RELEASE if self._key_down else State.IDLE
             return [Action.STOP]
 
@@ -193,8 +193,8 @@ class HotkeyFSM:
         """Prochain instant où tick() peut produire une action (ou None)."""
         if self.state == State.ARMING:
             return self._down_at + self.hold_threshold_s
-        if self.state == State.HANDSFREE:
-            return self._rec_started_at + self.handsfree_max_s
+        if self.is_recording:
+            return self._rec_started_at + self.max_recording_s
         return None
 
     def reset(self):
@@ -217,8 +217,9 @@ _STOP = object()
 class HotkeyListener:
     """
     Installe les hooks clavier et fait tourner l'automate dans un thread dédié.
-    `on_action(action)` est appelé depuis ce thread : il doit rendre la main
-    vite (le moteur dépose lui-même le travail dans sa propre file).
+    `on_action(action, t)` est appelé depuis ce thread (t = instant monotone de
+    l'événement déclencheur) : il doit rendre la main vite (le moteur dépose
+    lui-même le travail dans sa propre file).
     """
 
     def __init__(self, scan_code, suppress, fsm, on_action):
@@ -276,6 +277,10 @@ class HotkeyListener:
         self._thread = None
         log.info("Hook clavier retiré.")
 
+    def reset(self):
+        """Remet l'automate à zéro (depuis n'importe quel thread), sans émettre d'action."""
+        self._events.put(("reset", None, time.monotonic()))
+
     # ---------- Thread automate ----------
     def _loop(self):
         while True:
@@ -286,26 +291,31 @@ class HotkeyListener:
             except queue.Empty:
                 item = None
             if item is _STOP:
+                now = time.monotonic()
                 for action in self.fsm.reset():
-                    self._dispatch(action)
+                    self._dispatch(action, now)
                 return
 
             if item is not None:
                 kind, value, t = item
-                if kind == "hotkey":
+                if kind == "reset":
+                    self.fsm.reset()
+                    actions = []
+                elif kind == "hotkey":
                     actions = (self.fsm.key_down(t) if value == "down"
                                else self.fsm.key_up(t))
                 else:
                     actions = self.fsm.other_key_down(t, value)
                 for action in actions:
-                    self._dispatch(action)
+                    self._dispatch(action, t)
 
-            for action in self.fsm.tick(time.monotonic()):
-                self._dispatch(action)
+            now = time.monotonic()
+            for action in self.fsm.tick(now):
+                self._dispatch(action, now)
 
-    def _dispatch(self, action):
+    def _dispatch(self, action, t):
         try:
-            self.on_action(action)
+            self.on_action(action, t)
         except Exception:
             log.exception("Erreur pendant le traitement de l'action %s", action)
 

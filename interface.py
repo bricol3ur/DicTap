@@ -133,7 +133,9 @@ MODEL_HELP = {
     "base": "Rapide, correct pour des phrases simples.",
     "small": "Bon compromis vitesse / précision. Recommandé.",
     "medium": "Nettement meilleur en français, plus lent sur processeur.",
-    "large-v3": "Le plus précis, le plus lent sur processeur.",
+    "large-v3-turbo": "Très précis. Rapide sur carte graphique (environ 1,2 s mesuré), "
+                      "lent sur processeur (environ 6,5 s).",
+    "large-v3": "Le plus précis, le plus lent.",
 }
 
 
@@ -421,9 +423,9 @@ class MainWindow(QMainWindow):
         self.max_spin = QSpinBox()
         self.max_spin.setRange(1, 60)
         self.max_spin.setSuffix(" min")
-        self.max_spin.setAccessibleName("Durée maximale du mode mains libres, en minutes")
+        self.max_spin.setAccessibleName("Durée maximale d'un enregistrement, en minutes")
         for text, spin in (("Appui long", self.hold_spin), ("Double appui", self.tap_spin),
-                           ("Mains libres max.", self.max_spin)):
+                           ("Enregistrement max.", self.max_spin)):
             lbl = QLabel(text)
             lbl.setBuddy(spin)
             form.addRow(lbl, spin)
@@ -446,7 +448,7 @@ class MainWindow(QMainWindow):
         self._fill_mic_combo()
         self._update_key_display(s["hotkey_scan_code"], s["hotkey_label"])
         self.suppress_check.setChecked(s["suppress_hotkey"])
-        self.model_combo.setCurrentIndex(MODEL_SIZES.index(s["model_size"]))
+        self.model_combo.setCurrentIndex(MODEL_SIZES.index(s[self.engine.active_model_key()]))
         self._update_model_help()
         idx = next((i for i, (_, c) in enumerate(LANGUAGES) if c == s["language"]), 0)
         self.lang_combo.setCurrentIndex(idx)
@@ -454,7 +456,7 @@ class MainWindow(QMainWindow):
         self.clip_check.setChecked(s["restore_clipboard"])
         self.hold_spin.setValue(s["hold_threshold_s"])
         self.tap_spin.setValue(s["double_tap_window_s"])
-        self.max_spin.setValue(max(1, round(s["handsfree_max_s"] / 60)))
+        self.max_spin.setValue(max(1, round(s["max_recording_s"] / 60)))
 
     def _connect_signals(self):
         self.pause_btn.clicked.connect(self._on_pause_clicked)
@@ -621,6 +623,29 @@ class MainWindow(QMainWindow):
                        "(Confidentialité > Microphone).")
             self._set_mic_result(msg)
             self._announce(msg)
+        elif kind == "device":
+            where = (f"carte graphique ({ev['gpu_name']})" if ev["device"] == "cuda"
+                     and ev.get("gpu_name") else
+                     "carte graphique" if ev["device"] == "cuda" else "processeur")
+            log.info("Calcul : %s, modèle %s", where, ev["model"])
+            self.model_combo.blockSignals(True)
+            idx = self.model_combo.findData(ev["model"])
+            if idx >= 0:
+                self.model_combo.setCurrentIndex(idx)
+                self._update_model_help()
+            self.model_combo.blockSignals(False)
+            if ev.get("reason"):
+                self._notice(f"Processeur utilisé ({ev['reason']}).")
+        elif kind == "model_missing":
+            self._set_status("error", f"Modèle {ev['model']} absent",
+                             f"Ce modèle ({_size_text(ev.get('size_mb'))}) n'est pas encore "
+                             "téléchargé. Choisis un modèle déjà présent.")
+        elif kind == "download":
+            self._notice(f"Téléchargement de {ev['model']} : {ev['done_mb']:.0f} / "
+                         f"{ev['total_mb']:.0f} Mo")
+        elif kind == "download_end":
+            self._notice("" if ev["status"] == "done"
+                         else f"Téléchargement de {ev['model']} : {ev['status']}.")
         elif kind == "warning":
             self._notice(ev["message"])
         elif kind == "error":
@@ -660,7 +685,7 @@ class MainWindow(QMainWindow):
     def _apply_timings(self):
         self._apply(hold_threshold_s=round(self.hold_spin.value(), 2),
                     double_tap_window_s=round(self.tap_spin.value(), 2),
-                    handsfree_max_s=self.max_spin.value() * 60)
+                    max_recording_s=self.max_spin.value() * 60)
 
     # --- Micro
     def _set_mic_result(self, text):
@@ -740,7 +765,7 @@ class MainWindow(QMainWindow):
 
     def _on_model_changed(self, index):
         self._update_model_help()
-        self._apply(model_size=self.model_combo.itemData(index))
+        self._apply(**{self.engine.active_model_key(): self.model_combo.itemData(index)})
 
     # --- Historique
     def _add_history(self, when, text):

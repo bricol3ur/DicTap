@@ -1,39 +1,49 @@
 """
 dictap.py - moteur de dictée 100 % locale (Windows). Aucune dépendance graphique.
 
-Utilisation par une interface (Tk, Qt, widget flottant...) :
+Utilisation par une interface (Qt, widget flottant...) :
 
     engine = DictapEngine(settings)
-    engine.start()                 # charge le modèle puis active la touche
-    ...
-    ev = engine.events.get_nowait()   # dict {"type": ..., ...} à afficher
+    engine.start()                 # charge le modèle (thread dédié) + active la touche
+    ev = engine.events.get_nowait()   # dict {"type": ..., ...}
     engine.pause() / engine.resume()
-    engine.set_config(model_size="medium")    # ValueError si invalide
+    engine.set_config(model_gpu="large-v3-turbo")     # ValueError si invalide
+    engine.download_model(name) / engine.cancel_download()
     engine.test_mic() / engine.capture_hotkey()
     engine.shutdown()
 
-Événements émis dans engine.events (queue.Queue, à lire depuis le thread UI) :
-    loading       model, size_mb, downloading
-    ready         hotkey_label
+Événements émis dans engine.events :
+    loading        model, device, size_mb
+    device         device, model, compute, gpu_name, reason (raison du repli CPU ou None)
+    model_missing  model, device, size_mb
+    ready          hotkey_label
     paused
-    recording     mode ("ptt" | "handsfree")
-    level         value (0..1)
-    transcribing  duration
-    transcript    time ("HH:MM:SS"), text
+    recording      mode ("ptt" | "handsfree")
+    level          value (0..1)
+    transcribing   duration
+    transcript     time, text, words, audio_s, transcribe_s, release_to_paste_s, config
     cancelled
-    hotkey        scan_code, label          (nouvelle touche capturée)
-    mic_test      peak, rms, ok
-    warning       message
-    error         message, fatal (bool)
+    hotkey         scan_code, label
+    mic_test       peak, rms, ok
+    download       model, done_mb, total_mb
+    download_end   model, status ("done" | "cancelled" | "error"), message
+    warning        message
+    error          message, fatal
 
 Threads :
-    hook clavier  -> file de l'automate (hotkey.py), rend la main tout de suite
-    hotkey-fsm    -> engine._jobs
-    engine-worker -> micro, bips, chargement du modèle, réglages (séquentiel)
-    transcriber   -> transcription + collage (séquentiel, n'empêche pas
-                     de recommencer à enregistrer pendant ce temps)
+    hook clavier   -> file de l'automate (hotkey.py), rend la main tout de suite
+    hotkey-fsm     -> engine._jobs
+    engine-worker  -> micro, bips, réglages, touche (séquentiel, jamais bloqué
+                      par un chargement de modèle)
+    model-loader   -> chargement du modèle (pendant ce temps, la touche est
+                      ignorée et l'automate remis à zéro)
+    transcriber    -> transcription + collage (séquentiel)
+    download-*     -> sous-processus de téléchargement (models.py)
 
-Confidentialité : le texte dicté n'est jamais écrit dans le journal.
+Confidentialité :
+    - le texte dicté n'est jamais écrit dans le journal ;
+    - l'audio reste en mémoire (tableaux numpy), jamais écrit sur disque ;
+    - modèle en cache chargé sans accès réseau (local_files_only).
 
 Mode console (débogage) :  .venv\\Scripts\\python.exe dictap.py
 """
@@ -43,27 +53,35 @@ import logging
 import queue
 import threading
 import time
+from ctypes import wintypes
+
+import numpy as np
 
 import audio
+import gpu
+import models
 from hotkey import Action, HotkeyFSM, HotkeyListener, capture_next_key
+from models import MODEL_SIZE_MB, MEASURED_SIZES  # noqa: F401 (ré-export pour l'interface)
 from settings import Settings
 
 log = logging.getLogger("dictap.engine")
 
-# Taille approximative des modèles faster-whisper (dépôts Systran, int8/float16).
-# Seule la taille de « small » a été mesurée sur ce PC (484 Mo).
-MODEL_SIZE_MB = {"tiny": 75, "base": 145, "small": 484, "medium": 1530, "large-v3": 3090}
-
 HOTKEY_KEYS = {"hotkey_scan_code", "suppress_hotkey", "hold_threshold_s",
-               "double_tap_window_s", "handsfree_max_s"}
+               "double_tap_window_s", "max_recording_s"}
+COMPUTE = {"cuda": "int8_float16", "cpu": "int8"}   # mesuré : int8_float16 3-4x plus rapide
+                                                    # que float16 sur GTX 1660 SUPER
 
 MIN_DURATION_S = 0.25        # en dessous : appui trop court, rien à transcrire
 PASTE_DELAY_S = 0.05         # laisse le presse-papiers se mettre à jour
-RESTORE_DELAY_S = 0.40       # laisse l'application cible lire le presse-papiers
+RESTORE_DELAY_S = 0.40       # remplacé au palier 4.2 (rendu différé)
+LOAD_WAIT_TIMEOUT_S = 180
 
 _CF_UNICODETEXT = 13
 
 
+# ----------------------------------------------------------------------
+#  Utilitaires Windows
+# ----------------------------------------------------------------------
 def _clipboard_has_non_text():
     """True si le presse-papiers contient quelque chose qui n'est pas du texte."""
     try:
@@ -72,6 +90,30 @@ def _clipboard_has_non_text():
                 and not user32.IsClipboardFormatAvailable(_CF_UNICODETEXT))
     except Exception:
         return False
+
+
+def _system_times():
+    """(idle, kernel, user) en unités de 100 ns, ou None."""
+    idle, kernel, user = wintypes.FILETIME(), wintypes.FILETIME(), wintypes.FILETIME()
+    try:
+        if not ctypes.windll.kernel32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kernel),
+                                                     ctypes.byref(user)):
+            return None
+    except Exception:
+        return None
+    as_int = lambda ft: (ft.dwHighDateTime << 32) | ft.dwLowDateTime   # noqa: E731
+    return as_int(idle), as_int(kernel), as_int(user)
+
+
+def _cpu_busy_percent(before, after):
+    """Charge CPU de tout le système entre deux relevés (le noyau inclut l'inactivité)."""
+    if not before or not after:
+        return None
+    d_idle = after[0] - before[0]
+    d_total = (after[1] - before[1]) + (after[2] - before[2])
+    if d_total <= 0:
+        return None
+    return round(100.0 * (1 - d_idle / d_total), 1)
 
 
 def _beep(freq, dur_ms):
@@ -91,6 +133,15 @@ def _mic_error_message(exc):
             f"Détail : {exc}")
 
 
+def _gpu_reason(exc):
+    text = str(exc)
+    if "cublas" in text.lower():
+        return "bibliothèque cuBLAS introuvable (cublas64_12.dll)"
+    if "out of memory" in text.lower():
+        return "mémoire de la carte graphique insuffisante"
+    return (text[:150] + "…") if len(text) > 150 else text
+
+
 class DictapEngine:
     """Moteur : touche + micro + transcription + collage."""
 
@@ -102,14 +153,29 @@ class DictapEngine:
         self._worker = None
         self._transcriber = None
 
+        # Modèle
         self._model = None
-        self._model_name = None
+        self._model_desc = None            # {"device", "model", "compute"}
+        self._model_lock = threading.Lock()
+        self._loading = threading.Event()
+        self._loader = None
+        self._loader_lock = threading.Lock()
+        self._reload_pending = False
+        self._gpu_failed_reason = None
+        self._gpu_name = None
+
+        # Touche, micro
         self._listener = None
         self._paused = False
         self._recorder = audio.Recorder(on_level=self._on_level)
         self._rec_mode = None
         self._busy_transcribing = 0
         self._busy_lock = threading.Lock()
+
+        # Téléchargement
+        self._downloader = None
+
+        gpu.setup_cuda_dll_paths()
 
     # ==================================================================
     #  API publique (appelable depuis n'importe quel thread)
@@ -123,7 +189,7 @@ class DictapEngine:
                                              name="transcriber", daemon=True)
         self._worker.start()
         self._transcriber.start()
-        self._jobs.put(("load_model",))
+        self._request_load()
         self._jobs.put(("install_hotkey",))
 
     def pause(self):
@@ -136,6 +202,10 @@ class DictapEngine:
     def paused(self):
         return self._paused
 
+    @property
+    def loading(self):
+        return self._loading.is_set()
+
     def set_config(self, **changes):
         """Valide et enregistre (ValueError si invalide), puis applique."""
         self.settings.update(**changes)
@@ -145,12 +215,38 @@ class DictapEngine:
         self._jobs.put(("mic_test", seconds))
 
     def capture_hotkey(self, timeout_s=10.0):
-        """Attend le prochain appui et en fait la nouvelle touche de dictée."""
         self._jobs.put(("capture_hotkey", timeout_s))
+
+    def download_model(self, name):
+        self._jobs.put(("download", name))
+
+    def cancel_download(self):
+        dl = self._downloader
+        if dl is not None:
+            dl.cancel()
+
+    def model_info(self, name):
+        return {"cached": models.is_cached(name), "size_mb": MODEL_SIZE_MB.get(name),
+                "measured": name in MEASURED_SIZES}
+
+    def target_device(self):
+        """Matériel visé selon les réglages ("cuda" ou "cpu")."""
+        return self._resolve_target()[0]
+
+    def active_model_key(self):
+        """Clé de réglage du modèle utilisé par le matériel visé."""
+        return "model_gpu" if self.target_device() == "cuda" else "model_cpu"
+
+    def device_info(self):
+        with self._model_lock:
+            desc = dict(self._model_desc) if self._model_desc else None
+        return {"loaded": desc, "gpu_name": self._gpu_name,
+                "reason": self._gpu_failed_reason}
 
     def shutdown(self, timeout=3.0):
         if self._worker is None:
             return
+        self.cancel_download()
         self._jobs.put(("shutdown",))
         self._worker.join(timeout)
         self._tjobs.put(None)
@@ -159,7 +255,7 @@ class DictapEngine:
         log.info("Moteur arrêté.")
 
     # ==================================================================
-    #  Émission d'événements
+    #  Événements
     # ==================================================================
     def _emit(self, type_, **data):
         self.events.put({"type": type_, **data})
@@ -169,7 +265,7 @@ class DictapEngine:
         self.events.put({"type": "level", "value": value})
 
     def _emit_idle_state(self):
-        if self._model is None:
+        if self._model is None or self._loading.is_set():
             return
         if self._paused:
             self._emit("paused")
@@ -177,11 +273,105 @@ class DictapEngine:
             self._emit("ready", hotkey_label=self.settings["hotkey_label"])
 
     # ==================================================================
+    #  Chargement du modèle (thread model-loader)
+    # ==================================================================
+    def _resolve_target(self):
+        """(device, modèle, compute_type, raison du repli CPU ou None)."""
+        s = self.settings
+        if s["device"] != "cpu":
+            if self._gpu_failed_reason:
+                reason = self._gpu_failed_reason
+            elif gpu.cuda_device_count() == 0:
+                reason = "aucune carte graphique NVIDIA détectée"
+            else:
+                return "cuda", s["model_gpu"], COMPUTE["cuda"], None
+            return "cpu", s["model_cpu"], COMPUTE["cpu"], reason
+        return "cpu", s["model_cpu"], COMPUTE["cpu"], None
+
+    def _request_load(self):
+        with self._loader_lock:
+            if self._loader is not None and self._loader.is_alive():
+                self._reload_pending = True
+                return
+            self._loading.set()
+            if self._listener is not None:
+                self._listener.reset()
+            self._loader = threading.Thread(target=self._load_loop, name="model-loader",
+                                            daemon=True)
+            self._loader.start()
+
+    def _load_loop(self):
+        while True:
+            self._reload_pending = False
+            try:
+                self._load_target()
+            except Exception as exc:
+                log.exception("Erreur inattendue pendant le chargement")
+                self._emit("error", message=f"Chargement impossible : {exc}", fatal=True)
+            with self._loader_lock:
+                if not self._reload_pending:
+                    self._loading.clear()
+                    break
+        self._emit_idle_state()
+
+    def _create_model(self, device, name, compute):
+        from faster_whisper import WhisperModel
+        model = WhisperModel(name, device=device, compute_type=compute, local_files_only=True)
+        if device == "cuda":
+            # Test réel : sans cuBLAS, le chargement réussit mais l'encodeur échoue.
+            segments, _ = model.transcribe(np.zeros(16000, dtype=np.float32), language="fr",
+                                           beam_size=1, vad_filter=False)
+            list(segments)
+        return model
+
+    def _load_target(self):
+        device, name, compute, reason = self._resolve_target()
+        if device == "cuda" and self._gpu_name is None:
+            self._gpu_name = gpu.gpu_name()
+        if not models.is_cached(name):
+            log.warning("Modèle %s absent du cache (%s)", name, device)
+            self._emit("model_missing", model=name, device=device,
+                       size_mb=MODEL_SIZE_MB.get(name))
+            return
+        self._emit("loading", model=name, device=device, size_mb=MODEL_SIZE_MB.get(name))
+        log.info("Chargement du modèle %s sur %s (%s)%s", name, device, compute,
+                 f" - repli CPU : {reason}" if reason else "")
+        t0 = time.monotonic()
+        try:
+            model = self._create_model(device, name, compute)
+        except Exception as exc:
+            if device == "cuda":
+                self._gpu_failed_reason = _gpu_reason(exc)
+                log.exception("GPU inutilisable : repli sur le processeur")
+                self._emit("warning", message=(
+                    f"Carte graphique indisponible ({self._gpu_failed_reason}). "
+                    f"Repli sur le processeur, modèle {self.settings['model_cpu']}."))
+                return self._load_target()
+            log.exception("Échec du chargement du modèle %s", name)
+            self._emit("error", message=f"Impossible de charger le modèle « {name} » : {exc}",
+                       fatal=True)
+            return
+        with self._model_lock:
+            old = self._model
+            self._model = model
+            self._model_desc = {"device": device, "model": name, "compute": compute}
+        del old
+        log.info("Modèle %s chargé sur %s en %.1f s", name, device, time.monotonic() - t0)
+        self._emit("device", device=device, model=name, compute=compute,
+                   gpu_name=self._gpu_name if device == "cuda" else None,
+                   reason=reason if device == "cpu" else None)
+
+    def _wait_loaded(self, timeout=LOAD_WAIT_TIMEOUT_S):
+        end = time.monotonic() + timeout
+        while self._loading.is_set() and time.monotonic() < end:
+            time.sleep(0.05)
+        return not self._loading.is_set()
+
+    # ==================================================================
     #  Thread worker
     # ==================================================================
     def _work_loop(self):
         handlers = {
-            "load_model": self._do_load_model,
             "install_hotkey": self._do_install_hotkey,
             "action": self._do_action,
             "pause": self._do_pause,
@@ -189,6 +379,7 @@ class DictapEngine:
             "apply_config": self._do_apply_config,
             "mic_test": self._do_mic_test,
             "capture_hotkey": self._do_capture_hotkey,
+            "download": self._do_download,
         }
         while True:
             job = self._jobs.get()
@@ -202,50 +393,14 @@ class DictapEngine:
                 log.exception("Erreur pendant la tâche %s", name)
                 self._emit("error", message=f"Erreur interne ({name}) : {exc}", fatal=False)
 
-    # ---------- Modèle ----------
-    def _do_load_model(self):
-        name = self.settings["model_size"]
-        downloading = not self._model_is_cached(name)
-        self._emit("loading", model=name, size_mb=MODEL_SIZE_MB.get(name),
-                   downloading=downloading)
-        log.info("Chargement du modèle %s (en cache : %s)", name, not downloading)
-        t0 = time.monotonic()
-        try:
-            from faster_whisper import WhisperModel
-            # Modèle en cache : aucune connexion (sinon faster-whisper interroge
-            # huggingface.co à chaque lancement pour vérifier la révision).
-            model = WhisperModel(name, device="cpu", compute_type="int8",
-                                 local_files_only=not downloading)
-        except Exception as exc:
-            log.exception("Échec du chargement du modèle %s", name)
-            if downloading:
-                msg = (f"Impossible de télécharger le modèle « {name} ». "
-                       "Une connexion Internet est nécessaire la première fois.")
-            else:
-                msg = f"Impossible de charger le modèle « {name} » : {exc}"
-            self._emit("error", message=msg, fatal=True)
-            return
-        self._model, self._model_name = model, name
-        log.info("Modèle %s chargé en %.1f s", name, time.monotonic() - t0)
-        self._emit_idle_state()
-
-    @staticmethod
-    def _model_is_cached(name):
-        try:
-            from faster_whisper.utils import download_model
-            download_model(name, local_files_only=True)
-            return True
-        except Exception:
-            return False
-
     # ---------- Touche ----------
     def _do_install_hotkey(self):
         if self._listener is not None or self._paused:
             return
         s = self.settings
-        fsm = HotkeyFSM(s["hold_threshold_s"], s["double_tap_window_s"], s["handsfree_max_s"])
+        fsm = HotkeyFSM(s["hold_threshold_s"], s["double_tap_window_s"], s["max_recording_s"])
         listener = HotkeyListener(s["hotkey_scan_code"], s["suppress_hotkey"], fsm,
-                                  on_action=lambda a: self._jobs.put(("action", a)))
+                                  on_action=lambda a, t: self._jobs.put(("action", a, t)))
         try:
             listener.start()
         except Exception as exc:
@@ -261,19 +416,25 @@ class DictapEngine:
             self._listener = None
 
     # ---------- Actions de l'automate ----------
-    def _do_action(self, action):
+    def _do_action(self, action, t=None):
+        t = time.monotonic() if t is None else t
         if action in (Action.START_PTT, Action.START_HANDSFREE):
+            if self._loading.is_set() or self._model is None:
+                msg = ("Chargement du modèle en cours : touche ignorée."
+                       if self._loading.is_set() else "Aucun modèle chargé : touche ignorée.")
+                log.info(msg)
+                self._emit("warning", message=msg)
+                if self._listener is not None:
+                    self._listener.reset()
+                return
             self._start_recording("ptt" if action == Action.START_PTT else "handsfree")
         elif action == Action.STOP:
-            self._stop_recording()
+            self._stop_recording(t)
         elif action == Action.CANCEL:
             self._cancel_recording()
 
     def _start_recording(self, mode):
         if self._paused or self._recorder.is_active:
-            return
-        if self._model is None:
-            self._emit("warning", message="Le modèle n'est pas encore prêt.")
             return
         mic_name = self.settings["mic_name"]
         try:
@@ -295,10 +456,11 @@ class DictapEngine:
         log.info("Enregistrement démarré (%s)", mode)
         self._emit("recording", mode=mode)
 
-    def _stop_recording(self):
+    def _stop_recording(self, t_release):
         if not self._recorder.is_active:
             return
         samples = self._recorder.stop()
+        t_stopped = time.monotonic()
         if self.settings["beep"]:
             _beep(660, 60)
         duration = samples.size / audio.SAMPLE_RATE
@@ -308,9 +470,17 @@ class DictapEngine:
         if duration < MIN_DURATION_S:
             self._emit_idle_state()
             return
+        with self._model_lock:
+            model = self._model
+            desc = dict(self._model_desc) if self._model_desc else None
+        if model is None:
+            self._emit("warning", message="Aucun modèle chargé : enregistrement ignoré.")
+            return
         with self._busy_lock:
             self._busy_transcribing += 1
-        self._tjobs.put((samples, self._model, self.settings["language"]))
+        self._tjobs.put((samples, model, desc, self.settings["language"],
+                         self.settings["beam_size"],
+                         {"release": t_release, "stopped": t_stopped}))
 
     def _cancel_recording(self):
         if not self._recorder.is_active:
@@ -346,8 +516,20 @@ class DictapEngine:
             self._cancel_recording()
             self._remove_hotkey()
             self._do_install_hotkey()
-        if "model_size" in keys and self.settings["model_size"] != self._model_name:
-            self._do_load_model()
+        reload = False
+        if "device" in keys:
+            self._gpu_failed_reason = None      # choix explicite : on retente le GPU
+            reload = True
+        with self._model_lock:
+            current = dict(self._model_desc) if self._model_desc else None
+        for key in ("model_gpu", "model_cpu"):
+            if key in keys:
+                device = "cuda" if key == "model_gpu" else "cpu"
+                if current is None or (current["device"] == device
+                                       and current["model"] != self.settings[key]):
+                    reload = True
+        if reload:
+            self._request_load()
         if "mic_name" in keys:
             log.info("Micro sélectionné : %s", self.settings["mic_name"] or "défaut Windows")
 
@@ -395,6 +577,39 @@ class DictapEngine:
         if was_listening and not self._paused:
             self._do_install_hotkey()
 
+    # ---------- Téléchargement ----------
+    def _do_download(self, name):
+        if self._downloader is not None and self._downloader.active:
+            self._emit("warning", message="Un téléchargement est déjà en cours.")
+            return
+        if models.is_cached(name):
+            self._emit("download_end", model=name, status="done", message=None)
+            self._after_download(name)
+            return
+
+        def progress(done, total):
+            self._emit("download", model=name, done_mb=round(done / 1e6, 1),
+                       total_mb=round(total / 1e6, 1))
+
+        def finished(status, message):
+            self._emit("download_end", model=name, status=status, message=message)
+            if status == "done":
+                self._after_download(name)
+
+        self._downloader = models.ModelDownloader(name, progress, finished)
+        try:
+            self._downloader.start()
+        except Exception as exc:
+            log.exception("Démarrage du téléchargement impossible")
+            self._emit("download_end", model=name, status="error", message=str(exc))
+
+    def _after_download(self, name):
+        _device, target, _c, _r = self._resolve_target()
+        with self._model_lock:
+            loaded = self._model_desc["model"] if self._model_desc else None
+        if name == target and loaded != name:
+            self._request_load()
+
     # ---------- Arrêt ----------
     def _do_shutdown(self):
         self._remove_hotkey()
@@ -420,22 +635,72 @@ class DictapEngine:
                 if idle:
                     self._emit_idle_state()
 
-    def _transcribe_and_paste(self, samples, model, language):
+    def _run_model(self, model, samples, language, beam):
+        segments, _info = model.transcribe(samples, language=language, beam_size=beam,
+                                           vad_filter=True)
+        return list(segments)
+
+    def _transcribe_and_paste(self, samples, model, desc, language, beam, timings):
         duration = samples.size / audio.SAMPLE_RATE
         self._emit("transcribing", duration=duration)
+        cpu0 = _system_times()
         t0 = time.monotonic()
-        segments, _info = model.transcribe(samples, language=language,
-                                           beam_size=5, vad_filter=True)
+        try:
+            segments = self._run_model(model, samples, language, beam)
+        except Exception as exc:
+            if desc["device"] != "cuda" or not gpu.is_cuda_error(exc):
+                raise
+            # Échec GPU pendant la dictée : repli CPU et nouvelle transcription
+            self._gpu_failed_reason = _gpu_reason(exc)
+            log.exception("Erreur GPU pendant la transcription : repli sur le processeur")
+            self._emit("warning", message=(
+                f"Erreur de la carte graphique ({self._gpu_failed_reason}). Repli sur le "
+                "processeur : la dictée est retranscrite."))
+            self._request_load()
+            if not self._wait_loaded():
+                raise RuntimeError("Le modèle de repli n'a pas pu être chargé à temps.")
+            with self._model_lock:
+                model, desc = self._model, dict(self._model_desc or {})
+            if model is None or desc.get("device") != "cpu":
+                raise RuntimeError("Aucun modèle processeur disponible pour le repli.")
+            t0 = time.monotonic()
+            segments = self._run_model(model, samples, language, beam)
+        t_done = time.monotonic()
+        cpu_busy = _cpu_busy_percent(cpu0, _system_times())
         text = " ".join(s.text.strip() for s in segments).strip()
-        log.info("Transcription : %.1f s d'audio en %.1f s, %d caractères",
-                 duration, time.monotonic() - t0, len(text))
+
+        # Journal détaillé, SANS le texte
+        log.info(
+            "Transcription %s/%s/%s beam %d | audio %.1f s | relâchement->fin enregistrement "
+            "%.0f ms | transcription %.2f s | CPU système %s %% | %d segment(s) | "
+            "température max %s | logprob min %s | compression max %s | no_speech max %s | "
+            "%d caractères",
+            desc["model"], desc["device"], desc["compute"], beam, duration,
+            (timings["stopped"] - timings["release"]) * 1000, t_done - t0,
+            cpu_busy if cpu_busy is not None else "?", len(segments),
+            max((round(s.temperature, 1) for s in segments), default="-"),
+            min((round(s.avg_logprob, 2) for s in segments), default="-"),
+            max((round(s.compression_ratio, 2) for s in segments), default="-"),
+            max((round(s.no_speech_prob, 2) for s in segments), default="-"),
+            len(text))
+
         if not text:
             self._emit("warning", message="Rien n'a été compris (silence ?).")
             return
-        self._emit("transcript", time=time.strftime("%H:%M:%S"), text=text)
-        self._paste(text)
+        t_pasted = self._paste(text)
+        release_to_paste = (t_pasted - timings["release"]) if t_pasted else None
+        if release_to_paste is not None:
+            log.info("Relâchement -> collage : %.2f s", release_to_paste)
+        self._emit("transcript", time=time.strftime("%H:%M:%S"), text=text,
+                   words=len(text.split()), audio_s=round(duration, 2),
+                   transcribe_s=round(t_done - t0, 3),
+                   release_to_paste_s=(round(release_to_paste, 3)
+                                       if release_to_paste is not None else None),
+                   config={"model": desc["model"], "device": desc["device"],
+                           "compute": desc["compute"], "beam": beam})
 
     def _paste(self, text):
+        """Colle le texte. Retourne l'instant (monotone) du collage, ou None."""
         import keyboard
         import pyperclip
 
@@ -459,16 +724,17 @@ class DictapEngine:
             log.exception("Envoi de Ctrl+V impossible")
             self._emit("warning", message="Collage automatique impossible : "
                                           "le texte est dans le presse-papiers (Ctrl+V).")
-            return
+            return None
+        t_sent = time.monotonic()
 
         if previous:
             time.sleep(RESTORE_DELAY_S)
             try:
-                # On ne restaure pas si l'utilisateur a copié autre chose entre-temps.
                 if pyperclip.paste() == text:
                     pyperclip.copy(previous)
             except Exception:
                 log.exception("Restauration du presse-papiers impossible")
+        return t_sent
 
 
 # ======================================================================

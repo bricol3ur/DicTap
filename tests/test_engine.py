@@ -1,0 +1,237 @@
+"""
+Tests du moteur avec des modèles factices (aucun GPU, micro, hook ni réseau).
+Lancer :  .venv\\Scripts\\python.exe -m unittest discover -s tests -v
+"""
+
+import logging
+import os
+import queue
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from types import SimpleNamespace
+from unittest import mock
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import dictap  # noqa: E402
+from dictap import DictapEngine  # noqa: E402
+from hotkey import Action  # noqa: E402
+from settings import Settings  # noqa: E402
+
+SECRET = "phrase secrète à ne jamais journaliser"
+
+
+class FakeModel:
+    def __init__(self, device, text=SECRET, fail=None):
+        self.device, self.text, self.fail = device, text, fail
+        self.calls = 0
+
+    def transcribe(self, audio, **kw):
+        self.calls += 1
+        if self.fail:
+            raise self.fail
+        seg = SimpleNamespace(text=self.text, temperature=0.0, avg_logprob=-0.1,
+                              compression_ratio=1.2, no_speech_prob=0.01)
+        return iter([seg]), SimpleNamespace(duration=len(audio) / 16000)
+
+
+def make_engine(device="auto", cuda_count=1, cached=True, factory=None):
+    tmp = tempfile.mkdtemp()
+    s = Settings(os.path.join(tmp, "config.json"))
+    s.update(device=device)
+    patches = [
+        mock.patch("gpu.cuda_device_count", return_value=cuda_count),
+        mock.patch("gpu.gpu_name", return_value="GPU de test"),
+        mock.patch("gpu.setup_cuda_dll_paths", return_value=[]),
+        mock.patch("models.is_cached", return_value=cached),
+    ]
+    for p in patches:
+        p.start()
+    eng = DictapEngine(s)
+    eng._create_model = factory or (lambda dev, name, comp: FakeModel(dev))
+    eng._paste = lambda text: time.monotonic()
+    return eng, patches
+
+
+def drain(eng):
+    out = []
+    while True:
+        try:
+            out.append(eng.events.get_nowait())
+        except queue.Empty:
+            return out
+
+
+class EngineTestCase(unittest.TestCase):
+    def tearDown(self):
+        for p in getattr(self, "patches", []):
+            p.stop()
+
+
+class TestDeviceSelection(EngineTestCase):
+
+    def test_gpu_used_when_available(self):
+        eng, self.patches = make_engine()
+        eng._load_target()
+        self.assertEqual(eng._model_desc,
+                         {"device": "cuda", "model": "large-v3-turbo", "compute": "int8_float16"})
+        dev = [e for e in drain(eng) if e["type"] == "device"][0]
+        self.assertEqual((dev["device"], dev["gpu_name"], dev["reason"]),
+                         ("cuda", "GPU de test", None))
+
+    def test_no_gpu_falls_back_to_cpu_small(self):
+        eng, self.patches = make_engine(cuda_count=0)
+        eng._load_target()
+        self.assertEqual(eng._model_desc,
+                         {"device": "cpu", "model": "small", "compute": "int8"})
+        dev = [e for e in drain(eng) if e["type"] == "device"][0]
+        self.assertIn("aucune carte graphique", dev["reason"])
+
+    def test_forced_cpu(self):
+        eng, self.patches = make_engine(device="cpu")
+        eng._load_target()
+        self.assertEqual(eng._model_desc["device"], "cpu")
+        dev = [e for e in drain(eng) if e["type"] == "device"][0]
+        self.assertIsNone(dev["reason"])
+
+    def test_cuda_failure_at_load_falls_back(self):
+        def factory(dev, name, comp):
+            if dev == "cuda":
+                raise RuntimeError("Library cublas64_12.dll is not found or cannot be loaded")
+            return FakeModel(dev)
+        eng, self.patches = make_engine(factory=factory)
+        with self.assertLogs("dictap.engine", level="ERROR"):
+            eng._load_target()
+        self.assertEqual(eng._model_desc["device"], "cpu")
+        self.assertEqual(eng._model_desc["model"], "small")
+        evs = drain(eng)
+        warn = [e for e in evs if e["type"] == "warning"][0]["message"]
+        self.assertIn("cuBLAS", warn)
+        self.assertIn("processeur", warn)
+        self.assertIn("cuBLAS", [e for e in evs if e["type"] == "device"][0]["reason"])
+
+    def test_changing_device_setting_retries_gpu(self):
+        eng, self.patches = make_engine()
+        eng._gpu_failed_reason = "ancienne panne"
+        with mock.patch.object(eng, "_request_load") as req:
+            eng.settings.update(device="cuda")
+            eng._do_apply_config({"device"})
+        self.assertIsNone(eng._gpu_failed_reason)
+        req.assert_called_once()
+
+    def test_missing_model_reported(self):
+        eng, self.patches = make_engine(cached=False)
+        eng._load_target()
+        self.assertIsNone(eng._model)
+        ev = [e for e in drain(eng) if e["type"] == "model_missing"][0]
+        self.assertEqual((ev["model"], ev["size_mb"]), ("large-v3-turbo", 1622))
+
+
+class TestKeyDuringLoading(EngineTestCase):
+
+    def test_start_ignored_while_loading(self):
+        release = threading.Event()
+
+        def slow_factory(dev, name, comp):
+            release.wait(5)
+            return FakeModel(dev)
+        eng, self.patches = make_engine(factory=slow_factory)
+        eng._listener = mock.Mock()
+        eng._request_load()
+        self.assertTrue(eng.loading)
+        with mock.patch.object(eng, "_start_recording") as start:
+            eng._do_action(Action.START_HANDSFREE, time.monotonic())
+            start.assert_not_called()
+        eng._listener.reset.assert_called()
+        msgs = [e["message"] for e in drain(eng) if e["type"] == "warning"]
+        self.assertTrue(any("touche ignorée" in m for m in msgs))
+        release.set()
+        self.assertTrue(eng._wait_loaded(5))
+        self.assertFalse(eng.loading)
+        with mock.patch.object(eng, "_start_recording") as start:
+            eng._do_action(Action.START_PTT, time.monotonic())
+            start.assert_called_once_with("ptt")
+
+    def test_reload_requested_during_load_runs_again(self):
+        gate = threading.Event()
+        loaded = []
+
+        def factory(dev, name, comp):
+            gate.wait(5)
+            loaded.append(name)
+            return FakeModel(dev)
+        eng, self.patches = make_engine(factory=factory)
+        eng._request_load()
+        eng.settings.update(model_gpu="small")
+        eng._request_load()                # pendant le 1er chargement
+        gate.set()
+        self.assertTrue(eng._wait_loaded(5))
+        self.assertEqual(loaded, ["large-v3-turbo", "small"])
+        self.assertEqual(eng._model_desc["model"], "small")
+
+
+class TestTranscription(EngineTestCase):
+
+    def _job(self, eng):
+        samples = np.zeros(32000, dtype=np.float32)
+        t = time.monotonic()
+        return samples, eng._model, dict(eng._model_desc), "fr", 5, {"release": t, "stopped": t}
+
+    def test_transcript_event_and_log_without_text(self):
+        eng, self.patches = make_engine()
+        eng._load_target(); drain(eng)
+        with self.assertLogs("dictap.engine", level="INFO") as logs:
+            eng._transcribe_and_paste(*self._job(eng))
+        ev = [e for e in drain(eng) if e["type"] == "transcript"][0]
+        self.assertEqual(ev["text"], SECRET)
+        self.assertEqual(ev["words"], len(SECRET.split()))
+        self.assertEqual(ev["config"], {"model": "large-v3-turbo", "device": "cuda",
+                                        "compute": "int8_float16", "beam": 5})
+        self.assertIsNotNone(ev["release_to_paste_s"])
+        joined = "\n".join(logs.output)
+        self.assertNotIn("secrète", joined)                 # jamais le texte
+        self.assertIn("température max 0.0", joined)
+        self.assertIn("logprob min -0.1", joined)
+        self.assertIn("CPU système", joined)
+
+    def test_cuda_error_during_dictation_retranscribes_on_cpu(self):
+        gpu_model = FakeModel("cuda", fail=RuntimeError("CUDA failed with error out of memory"))
+
+        def factory(dev, name, comp):
+            return gpu_model if dev == "cuda" else FakeModel("cpu", text="texte du repli")
+        eng, self.patches = make_engine(factory=factory)
+        eng._load_target(); drain(eng)
+        job = self._job(eng)
+        with self.assertLogs("dictap.engine", level="ERROR"):
+            eng._transcribe_and_paste(*job)
+        evs = drain(eng)
+        tr = [e for e in evs if e["type"] == "transcript"]
+        self.assertEqual(len(tr), 1)
+        self.assertEqual(tr[0]["text"], "texte du repli")
+        self.assertEqual(tr[0]["config"]["device"], "cpu")
+        self.assertTrue(any("retranscrite" in e["message"] for e in evs if e["type"] == "warning"))
+        self.assertEqual(eng._model_desc["device"], "cpu")
+
+    def test_non_cuda_error_is_not_swallowed(self):
+        eng, self.patches = make_engine(
+            factory=lambda d, n, c: FakeModel(d, fail=ValueError("mauvais audio")))
+        eng._load_target(); drain(eng)
+        with self.assertRaises(ValueError):
+            eng._transcribe_and_paste(*self._job(eng))
+
+
+class TestCpuLoad(unittest.TestCase):
+    def test_cpu_busy_percent(self):
+        self.assertEqual(dictap._cpu_busy_percent((0, 0, 0), (50, 100, 100)), 75.0)
+        self.assertIsNone(dictap._cpu_busy_percent(None, (1, 2, 3)))
+        self.assertIsNotNone(dictap._system_times())
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.WARNING)
+    unittest.main()

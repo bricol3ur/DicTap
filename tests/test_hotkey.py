@@ -194,6 +194,20 @@ class TestHandsFree(unittest.TestCase):
         self.assertEqual(fsm.state, State.IDLE)
 
 
+class TestMaxDurationPushToTalk(unittest.TestCase):
+
+    def test_ptt_auto_stop_and_release_ignored(self):
+        fsm = make_fsm()
+        fsm.key_down(0.0)
+        fsm.tick(0.2)                                  # PTT démarré à 0.2
+        self.assertAlmostEqual(fsm.next_deadline(), 0.2 + MAX)
+        self.assertEqual(fsm.tick(0.2 + MAX - 0.01), [])
+        self.assertEqual(fsm.tick(0.2 + MAX), [Action.STOP])
+        self.assertEqual(fsm.state, State.WAIT_RELEASE)   # touche toujours enfoncée
+        self.assertEqual(fsm.key_up(0.2 + MAX + 5), [])   # relâchement ignoré
+        self.assertEqual(fsm.state, State.IDLE)
+
+
 class TestReset(unittest.TestCase):
 
     def test_reset_while_recording_cancels(self):
@@ -249,7 +263,8 @@ class TestListenerThread(unittest.TestCase):
         self.thread.join(timeout=2)
         self.assertFalse(self.thread.is_alive())
 
-    def _on_action(self, action):
+    def _on_action(self, action, t):
+        self.assertIsInstance(t, float)
         self.actions.append(action)
         if action in (Action.STOP, Action.CANCEL):
             self.done.set()
@@ -274,6 +289,17 @@ class TestListenerThread(unittest.TestCase):
         self.assertEqual(self.actions, [Action.START_PTT, Action.CANCEL])
         # tearDown renvoie _STOP : le thread est déjà terminé, sans effet
         self.listener._events = type(self.listener._events)()
+
+    def test_reset_clears_state_without_action(self):
+        self.put("hotkey", "down")
+        time.sleep(0.15)                    # PTT démarré
+        self.assertEqual(self.actions, [Action.START_PTT])
+        self.listener.reset()
+        time.sleep(0.1)
+        self.assertEqual(self.listener.fsm.state, State.IDLE)
+        self.put("hotkey", "up")            # relâchement après reset : rien
+        time.sleep(0.1)
+        self.assertEqual(self.actions, [Action.START_PTT])
 
     def test_hook_callback_suppresses_and_only_enqueues(self):
         class Ev:
