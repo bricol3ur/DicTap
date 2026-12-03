@@ -158,13 +158,80 @@ def beep_samples(freq, dur_ms, rate, lead_s=BEEP_LEAD_SILENCE_S):
     return tone_samples(((freq, dur_ms),), rate, lead_s)
 
 
+# Flux de sortie gardé ouvert entre deux sons : ouvrir puis fermer un flux à chaque
+# bip donnait un silence intermittent (vérifié en réel : flux ouvert = 3 bips sur 3,
+# flux ouvert/fermé ou sd.play = aucun). Fermé après quelques secondes d'inactivité.
+SOUND_IDLE_CLOSE_S = 30.0
+SOUND_TAIL_S = 0.2           # silence final : vide les tampons avant la suite
+_sound_lock = threading.Lock()
+_sound_stream = None
+_sound_rate = 0
+_sound_last = 0.0
+_sound_timer = None
+
+
+def _close_sound_stream_locked():
+    global _sound_stream
+    stream, _sound_stream = _sound_stream, None
+    if stream is not None:
+        try:
+            stream.close()
+        except Exception:
+            log.debug("Fermeture du flux sonore en erreur", exc_info=True)
+
+
+def close_sound_stream():
+    """Ferme le flux sonore (arrêt du moteur ou inactivité)."""
+    global _sound_timer
+    with _sound_lock:
+        if _sound_timer is not None:
+            _sound_timer.cancel()
+            _sound_timer = None
+        _close_sound_stream_locked()
+
+
+def _sound_idle_check():
+    global _sound_timer
+    with _sound_lock:
+        _sound_timer = None
+        left = SOUND_IDLE_CLOSE_S - (time.monotonic() - _sound_last)
+        if _sound_stream is None:
+            return
+        if left > 0:
+            _sound_timer = threading.Timer(left, _sound_idle_check)
+            _sound_timer.daemon = True
+            _sound_timer.start()
+        else:
+            _close_sound_stream_locked()
+
+
 def _play_sounddevice(segments):
-    """Joue le son sur la sortie par défaut de Windows (bloquant : appelé dans un thread)."""
+    """
+    Joue le son sur la sortie par défaut de Windows (bloquant : appelé dans un thread).
+    Réouvre le flux une fois s'il a échoué (périphérique changé) ; sinon lève l'erreur.
+    """
     import sounddevice as sd
-    rate = int(sd.query_devices(kind="output")["default_samplerate"])
-    with sd.OutputStream(samplerate=rate, channels=1, dtype="float32") as stream:
-        stream.write(tone_samples(segments, rate))
-    # La sortie du bloc attend la fin de la lecture (stop() vide les tampons).
+    global _sound_stream, _sound_rate, _sound_last, _sound_timer
+    with _sound_lock:
+        for attempt in (0, 1):
+            try:
+                if _sound_stream is None:
+                    _sound_rate = int(sd.query_devices(kind="output")["default_samplerate"])
+                    _sound_stream = sd.OutputStream(samplerate=_sound_rate, channels=1,
+                                                    dtype="float32")
+                    _sound_stream.start()
+                _sound_stream.write(tone_samples(segments, _sound_rate))
+                _sound_stream.write(np.zeros(int(_sound_rate * SOUND_TAIL_S), dtype=np.float32))
+                break
+            except Exception:
+                _close_sound_stream_locked()
+                if attempt:
+                    raise
+        _sound_last = time.monotonic()
+        if _sound_timer is None:
+            _sound_timer = threading.Timer(SOUND_IDLE_CLOSE_S, _sound_idle_check)
+            _sound_timer.daemon = True
+            _sound_timer.start()
 
 
 def _play_winsound(segments):
@@ -252,6 +319,7 @@ class DictapEngine:
         # dernier collage confirmé (cible, compteur, finissait par un blanc)
         self._watch = None
         self._last_paste = None
+        self._pasted_signaled = False
 
         # Lecteurs d'écran : remettre le hook de la touche en tête de chaîne
         self._sr_watch = None
@@ -347,6 +415,7 @@ class DictapEngine:
         if self._watch is not None:
             self._watch.stop()
             self._watch = None
+        close_sound_stream()
         if self._clipboard is not None:
             self._clipboard.close()    # fournit à Windows une dictée promise non lue
             self._clipboard = None
@@ -816,10 +885,15 @@ class DictapEngine:
         if finished != text:
             log.info("Point final ajouté (absent de la transcription)")
             text = finished
+        self._pasted_signaled = False
         t_pasted = self._paste_dictation(text, language)
-        # Confirmation quand l'application a LU le texte ; sinon (non confirmé ou
+        # Confirmation quand l'application a LU le texte (_paste l'a déjà jouée dès
+        # la lecture, avant la marge de restauration) ; sinon (non confirmé ou
         # collage impossible : _paste a déjà prévenu) son d'erreur.
-        self._signal("pasted" if t_pasted else "error")
+        if not t_pasted:
+            self._signal("error")
+        elif not self._pasted_signaled:
+            self._signal("pasted")
         release_to_paste = (t_pasted - timings["release"]) if t_pasted else None
         if release_to_paste is not None:
             log.info("Relâchement -> collage : %.2f s", release_to_paste)
@@ -860,6 +934,11 @@ class DictapEngine:
                             else None)
         return t_pasted
 
+    def _signal_pasted(self):
+        """Bip de confirmation, joué dès que la cible a lu le texte."""
+        self._pasted_signaled = True
+        self._signal("pasted")
+
     def _paste(self, text):
         """
         Colle le texte par rendu différé (clipboard_win). Retourne l'instant
@@ -873,7 +952,8 @@ class DictapEngine:
             res = self._clipboard.paste(
                 text, lambda: keyboard.send("ctrl+v"),
                 restore=self.settings["restore_clipboard"],
-                timeout=PASTE_CONFIRM_TIMEOUT_S, grace=RESTORE_GRACE_S)
+                timeout=PASTE_CONFIRM_TIMEOUT_S, grace=RESTORE_GRACE_S,
+                on_rendered=self._signal_pasted)
         except Exception:
             log.exception("Collage impossible")
             self._emit("warning", message="Collage automatique impossible. "

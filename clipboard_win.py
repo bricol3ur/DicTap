@@ -354,10 +354,12 @@ class DelayedClipboard:
         self._job = job
 
     # ---------- API ----------
-    def paste(self, text, send_keys, restore=True, timeout=3.0, grace=0.3):
+    def paste(self, text, send_keys, restore=True, timeout=3.0, grace=0.3,
+              on_rendered=None):
         """
         Annonce `text` en rendu différé, appelle send_keys() (Ctrl+V), attend
         la lecture par la cible, puis restaure l'ancien texte si demandé.
+        `on_rendered` (facultatif) est appelé dès la lecture, avant la marge.
         """
         with self._lock:
             res = PasteResult()
@@ -380,6 +382,11 @@ class DelayedClipboard:
                 res.render_delay_ms = round((job.t_render - res.t_sent) * 1000)
                 res.reader_is_foreground = (None if not job.reader_pid or not target_pid
                                             else job.reader_pid == target_pid)
+                if on_rendered is not None:
+                    try:
+                        on_rendered()
+                    except Exception:
+                        log.exception("Rappel on_rendered en erreur")
                 time.sleep(grace)
                 res.lost = res.lost or job.lost.is_set()
                 if (restore and previous is not None and not res.lost

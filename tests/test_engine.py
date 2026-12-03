@@ -402,6 +402,48 @@ class TestBeep(unittest.TestCase):
         self.assertEqual(dictap.SOUNDS["error"][0][0], 250)
         self.assertNotEqual(dictap.SOUNDS["error"], dictap.SOUNDS["cancel"])
 
+    def _fake_sd(self, streams):
+        """Faux module sounddevice : chaque OutputStream() prend le suivant de `streams`."""
+        fake = mock.Mock()
+        fake.query_devices.return_value = {"default_samplerate": 48000.0}
+        fake.OutputStream.side_effect = list(streams)
+        return fake
+
+    def test_stream_kept_open_between_sounds(self):
+        dictap.close_sound_stream()
+        stream = mock.Mock()
+        fake = self._fake_sd([stream])
+        with mock.patch.dict("sys.modules", {"sounddevice": fake}):
+            dictap._play_sounddevice(dictap.SOUNDS["pasted"])
+            dictap._play_sounddevice(dictap.SOUNDS["start"])
+            self.assertEqual(fake.OutputStream.call_count, 1)        # ouvert une seule fois
+            stream.start.assert_called_once()
+            self.assertEqual(stream.write.call_count, 4)             # son + silence final, x2
+            dictap.close_sound_stream()
+        stream.close.assert_called_once()
+
+    def test_stream_reopened_once_after_failure(self):
+        dictap.close_sound_stream()
+        bad, good = mock.Mock(), mock.Mock()
+        bad.write.side_effect = OSError("périphérique changé")
+        fake = self._fake_sd([bad, good])
+        with mock.patch.dict("sys.modules", {"sounddevice": fake}):
+            dictap._play_sounddevice(dictap.SOUNDS["pasted"])
+            bad.close.assert_called_once()
+            self.assertEqual(good.write.call_count, 2)
+            dictap.close_sound_stream()
+
+    def test_stream_failure_twice_raises_for_winsound_fallback(self):
+        dictap.close_sound_stream()
+        streams = [mock.Mock(), mock.Mock()]
+        for s in streams:
+            s.write.side_effect = OSError("pas de sortie")
+        fake = self._fake_sd(streams)
+        with mock.patch.dict("sys.modules", {"sounddevice": fake}):
+            with self.assertRaises(OSError):
+                dictap._play_sounddevice(dictap.SOUNDS["pasted"])
+        dictap.close_sound_stream()
+
     def run_sound(self, name):
         done = threading.Event()
         real_thread = threading.Thread
