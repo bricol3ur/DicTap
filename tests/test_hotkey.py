@@ -1,8 +1,11 @@
 """
-Tests de l'automate des gestes (hotkey.HotkeyFSM) et du thread du listener.
-Aucun hook clavier réel n'est installé.
+Tests de l'automate des gestes (hotkey.HotkeyFSM), du thread du listener,
+du classement des touches et de la surveillance des lecteurs d'écran.
+Aucun hook clavier réel n'est installé, sauf le test opt-in (F24) :
+  set DICTAP_HOOK_TESTS=1
+  .venv\\Scripts\\python.exe -m unittest tests.test_hotkey -v
 
-Lancer :  py -m unittest discover -s tests -v
+Lancer :  .venv\\Scripts\\python.exe -m unittest discover -s tests -v
 """
 
 import os
@@ -14,7 +17,8 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from hotkey import (Action, State, HotkeyFSM, HotkeyListener,  # noqa: E402
-                    ESC_SCAN_CODE, key_label, is_risky_key)
+                    ScreenReaderWatch, classify_key, ESC_SCAN_CODE, key_label,
+                    is_risky_key)
 
 HOLD = 0.20
 WINDOW = 0.35
@@ -302,14 +306,145 @@ class TestListenerThread(unittest.TestCase):
         self.assertEqual(self.actions, [Action.START_PTT])
 
     def test_hook_callback_suppresses_and_only_enqueues(self):
-        class Ev:
-            event_type = "down"
-            scan_code = 58
         t0 = time.perf_counter()
-        result = self.listener._on_hotkey(Ev())
+        result = self.listener._on_key_event(WM_KEYDOWN, 58, 0x14, 0)
         elapsed = time.perf_counter() - t0
-        self.assertFalse(result)            # False = touche neutralisée
+        self.assertTrue(result)             # True = touche neutralisée (bloquée)
         self.assertLess(elapsed, 0.01)      # rend la main immédiatement
+
+
+WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP = 0x0100, 0x0101, 0x0104, 0x0105
+
+
+class TestClassifyKey(unittest.TestCase):
+    """Palier A3 : mêmes règles que la bibliothèque keyboard utilisée avant."""
+
+    def test_hotkey_down_up_blocked_when_suppressed(self):
+        self.assertEqual(classify_key(WM_KEYDOWN, 58, 0x14, 0, 58, True),
+                         (("hotkey", "down"), True))
+        self.assertEqual(classify_key(WM_KEYUP, 58, 0x14, 0x80, 58, True),
+                         (("hotkey", "up"), True))
+
+    def test_hotkey_passes_when_not_suppressed(self):
+        self.assertEqual(classify_key(WM_KEYDOWN, 58, 0x14, 0, 58, False),
+                         (("hotkey", "down"), False))
+
+    def test_other_keys_never_blocked(self):
+        self.assertEqual(classify_key(WM_KEYDOWN, 1, 0x1B, 0, 58, True), (("other", 1), False))
+        self.assertEqual(classify_key(WM_SYSKEYDOWN, 15, 0x09, 0, 58, True),
+                         (("other", 15), False))
+        self.assertEqual(classify_key(WM_KEYUP, 1, 0x1B, 0x80, 58, True), (None, False))
+
+    def test_scan_code_zero_uses_negative_vk(self):
+        self.assertEqual(classify_key(WM_KEYDOWN, 0, 0x41, 0x10, 58, True),
+                         (("other", -0x41), False))
+
+    def test_unicode_packets_and_fake_alt_ignored(self):
+        self.assertEqual(classify_key(WM_KEYDOWN, 0, 0xE7, 0x10, 58, True), (None, False))
+        self.assertEqual(classify_key(WM_KEYDOWN, 56, 0x12, 0x30, 58, True), (None, False))
+
+
+class TestScreenReaderWatch(unittest.TestCase):
+    """Palier A3 : réinstallation 3 s et 10 s après l'apparition d'un lecteur d'écran."""
+
+    def setUp(self):
+        self.w = ScreenReaderWatch(on_due=lambda: None)
+
+    def test_nothing_without_screen_reader(self):
+        for t in range(0, 30, 2):
+            self.assertFalse(self.w.step(t, [(4, "explorer.exe"), (8, "sublime_text.exe")]))
+
+    def test_new_nvda_triggers_twice(self):
+        procs = [(4, "explorer.exe")]
+        self.assertFalse(self.w.step(0, procs))
+        procs = procs + [(50, "nvda.exe")]
+        due = [t for t in range(2, 30, 2) if self.w.step(t, procs)]
+        self.assertEqual(due, [6, 12])          # 2 + 3 s -> 6 ; 2 + 10 s -> 12
+
+    def test_narrator_and_jaws_watched(self):
+        for name in ("narrator.exe", "jfw.exe"):
+            w = ScreenReaderWatch(on_due=lambda: None)
+            w.step(0, [])
+            due = [t for t in range(1, 15) if w.step(t, [(9, name)])]
+            self.assertEqual(due, [4, 11], name)
+
+    def test_already_running_at_start_is_handled(self):
+        due = [t for t in range(0, 15) if self.w.step(t, [(50, "nvda.exe")])]
+        self.assertEqual(due, [3, 10])
+
+    def test_restart_of_nvda_is_new_process(self):
+        self.w.step(0, [(50, "nvda.exe")])
+        for t in range(1, 20):
+            self.w.step(t, [(50, "nvda.exe")])
+        self.assertFalse(self.w.step(20, []))               # NVDA quitté
+        due = [t for t in range(21, 40) if self.w.step(t, [(77, "nvda.exe")])]
+        self.assertEqual(due, [24, 31])
+
+    def test_thread_calls_on_due(self):
+        called = threading.Event()
+        w = ScreenReaderWatch(on_due=called.set, list_procs=lambda: [(1, "nvda.exe")],
+                              interval_s=0.02, delays_s=(0.05,))
+        w.start()
+        try:
+            self.assertTrue(called.wait(2))
+        finally:
+            w.stop()
+
+
+@unittest.skipUnless(os.environ.get("DICTAP_HOOK_TESTS") == "1",
+                     "vrais hooks Windows : set DICTAP_HOOK_TESTS=1")
+class TestRealReinstall(unittest.TestCase):
+    """
+    Reproduit le problème NVDA sans NVDA, avec F24 (aucun effet dans les
+    applications, et bloquée par dictap) : un hook « étranger » installé APRÈS
+    dictap voit la touche ; après reinstall(), il ne la voit plus.
+    """
+
+    F24 = 118
+
+    def setUp(self):
+        import keyboard
+        from winhook import KeyboardHook
+        self.keyboard = keyboard
+        self.actions = []
+        self.listener = HotkeyListener(self.F24, True, HotkeyFSM(0.05, 0.30, 600),
+                                       lambda a, t: self.actions.append(a))
+        self.listener.start()
+        self.addCleanup(self.listener.stop)
+        self.foreign_seen = []
+
+        def foreign(msg, scan, vk, flags):
+            if scan == self.F24 and msg == WM_KEYDOWN:
+                self.foreign_seen.append(scan)
+            return False                                # laisse toujours passer
+        self.foreign = KeyboardHook(foreign, name="foreign-hook")
+        self.foreign.start()
+        self.addCleanup(self.foreign.stop)
+
+    def hold_f24(self):
+        self.actions.clear()
+        self.foreign_seen.clear()
+        self.keyboard.press(self.F24)
+        time.sleep(0.15)
+        self.keyboard.release(self.F24)
+        end = time.monotonic() + 1.0
+        while time.monotonic() < end and Action.STOP not in self.actions:
+            time.sleep(0.02)
+
+    def test_reinstall_puts_dictap_back_first(self):
+        self.hold_f24()
+        self.assertEqual(self.actions, [Action.START_PTT, Action.STOP])
+        self.assertTrue(self.foreign_seen, "le hook étranger, installé après, voit F24")
+
+        self.listener.reinstall()
+        end = time.monotonic() + 1.0
+        while time.monotonic() < end and self.listener._hook.installs < 2:
+            time.sleep(0.02)
+        self.assertEqual(self.listener._hook.installs, 2)
+
+        self.hold_f24()
+        self.assertEqual(self.actions, [Action.START_PTT, Action.STOP])   # pas de doublon
+        self.assertEqual(self.foreign_seen, [], "après reinstall, dictap passe devant")
 
 
 if __name__ == "__main__":

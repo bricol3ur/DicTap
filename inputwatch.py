@@ -20,17 +20,18 @@ import threading
 from contextlib import contextmanager
 from ctypes import wintypes
 
+# Déclarations ctypes communes (instances propres de user32/kernel32).
+from winhook import (HOOKPROC, KBDLLHOOKSTRUCT, GUITHREADINFO,  # noqa: F401
+                     LLKHF_INJECTED, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_QUIT,
+                     WM_SYSKEYDOWN, kernel32 as _kernel32, user32 as _user32)
+
 log = logging.getLogger("dictap.inputwatch")
 
 # Langues écrites sans espaces entre les mots : jamais d'espace ajouté.
 NO_SPACE_LANGUAGES = frozenset({"ja", "zh", "yue", "th", "lo", "km", "my", "bo"})
 
-# Messages Windows
-WM_KEYDOWN, WM_SYSKEYDOWN = 0x0100, 0x0104
+# Appuis de bouton de souris
 MOUSE_BUTTON_DOWN = frozenset({0x0201, 0x0204, 0x0207, 0x020B})   # gauche, droit, milieu, X
-WM_QUIT = 0x0012
-WH_KEYBOARD_LL, WH_MOUSE_LL = 13, 14
-LLKHF_INJECTED = 0x10
 
 
 # ----------------------------------------------------------------------
@@ -70,55 +71,6 @@ def counts_mouse(msg):
 # ----------------------------------------------------------------------
 #  Windows
 # ----------------------------------------------------------------------
-# Instances propres : les signatures posées ailleurs sur windll.user32
-# (bibliothèque keyboard, clipboard_win) ne doivent pas interférer.
-_user32 = ctypes.WinDLL("user32", use_last_error=True)
-_kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-
-LRESULT = ctypes.c_ssize_t
-HOOKPROC = ctypes.WINFUNCTYPE(LRESULT, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
-
-
-class KBDLLHOOKSTRUCT(ctypes.Structure):
-    _fields_ = [("vkCode", wintypes.DWORD), ("scanCode", wintypes.DWORD),
-                ("flags", wintypes.DWORD), ("time", wintypes.DWORD),
-                ("dwExtraInfo", ctypes.c_size_t)]
-
-
-class GUITHREADINFO(ctypes.Structure):
-    _fields_ = [("cbSize", wintypes.DWORD), ("flags", wintypes.DWORD),
-                ("hwndActive", wintypes.HWND), ("hwndFocus", wintypes.HWND),
-                ("hwndCapture", wintypes.HWND), ("hwndMenuOwner", wintypes.HWND),
-                ("hwndMoveSize", wintypes.HWND), ("hwndCaret", wintypes.HWND),
-                ("rcCaret", wintypes.RECT)]
-
-
-_user32.SetWindowsHookExW.argtypes = [ctypes.c_int, HOOKPROC, wintypes.HINSTANCE,
-                                      wintypes.DWORD]
-_user32.SetWindowsHookExW.restype = wintypes.HHOOK
-_user32.CallNextHookEx.argtypes = [wintypes.HHOOK, ctypes.c_int, wintypes.WPARAM,
-                                   wintypes.LPARAM]
-_user32.CallNextHookEx.restype = LRESULT
-_user32.UnhookWindowsHookEx.argtypes = [wintypes.HHOOK]
-_user32.UnhookWindowsHookEx.restype = wintypes.BOOL
-_user32.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND,
-                                wintypes.UINT, wintypes.UINT]
-_user32.GetMessageW.restype = wintypes.BOOL
-_user32.PostThreadMessageW.argtypes = [wintypes.DWORD, wintypes.UINT, wintypes.WPARAM,
-                                       wintypes.LPARAM]
-_user32.PostThreadMessageW.restype = wintypes.BOOL
-_user32.GetForegroundWindow.argtypes = []
-_user32.GetForegroundWindow.restype = wintypes.HWND
-_user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
-_user32.GetWindowThreadProcessId.restype = wintypes.DWORD
-_user32.GetGUIThreadInfo.argtypes = [wintypes.DWORD, ctypes.POINTER(GUITHREADINFO)]
-_user32.GetGUIThreadInfo.restype = wintypes.BOOL
-_kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
-_kernel32.GetModuleHandleW.restype = wintypes.HMODULE
-_kernel32.GetCurrentThreadId.argtypes = []
-_kernel32.GetCurrentThreadId.restype = wintypes.DWORD
-
-
 def focus_target():
     """(fenêtre au premier plan, champ qui a le focus clavier), ou None."""
     hwnd = _user32.GetForegroundWindow()

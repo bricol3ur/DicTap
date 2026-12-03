@@ -63,7 +63,7 @@ import clipboard_win
 import gpu
 import inputwatch
 import models
-from hotkey import Action, HotkeyFSM, HotkeyListener, capture_next_key
+from hotkey import Action, HotkeyFSM, HotkeyListener, ScreenReaderWatch, capture_next_key
 from models import MODEL_SIZE_MB, MEASURED_SIZES  # noqa: F401 (ré-export pour l'interface)
 from settings import Settings
 from stats import Stats
@@ -186,6 +186,9 @@ class DictapEngine:
         self._watch = None
         self._last_paste = None
 
+        # Lecteurs d'écran : remettre le hook de la touche en tête de chaîne
+        self._sr_watch = None
+
         # Statistiques (nombres seulement, jamais de texte)
         # À côté de config.json (même dossier en usage normal, dossier de test en test)
         self.stats = Stats(settings.path.parent / "stats.json")
@@ -207,6 +210,8 @@ class DictapEngine:
         self._worker.start()
         self._transcriber.start()
         self._start_activity_watch()
+        self._sr_watch = ScreenReaderWatch(on_due=self._bring_hotkey_hook_first)
+        self._sr_watch.start()
         self._request_load()
         self._jobs.put(("install_hotkey",))
 
@@ -265,6 +270,9 @@ class DictapEngine:
         if self._worker is None:
             return
         self.cancel_download()
+        if self._sr_watch is not None:
+            self._sr_watch.stop()
+            self._sr_watch = None
         self._jobs.put(("shutdown",))
         self._worker.join(timeout)
         self._tjobs.put(None)
@@ -435,6 +443,12 @@ class DictapEngine:
         if self._watch is not None:
             self._watch.hotkey_scan = s["hotkey_scan_code"]
         self._emit_idle_state()
+
+    def _bring_hotkey_hook_first(self):
+        """Appelé par ScreenReaderWatch (son thread) : sans effet pendant la pause."""
+        listener = self._listener
+        if listener is not None:
+            listener.reinstall()
 
     def _start_activity_watch(self):
         """Sans surveillance (échec d'installation), aucun espace n'est jamais ajouté."""

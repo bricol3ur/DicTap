@@ -125,6 +125,12 @@ presse-papiers cloud** (formats Microsoft dédiés).
   (bordure jaune clair) ; Alt+M (micro), Alt+C (calcul), Alt+D (modèle),
   Alt+L (langue), Alt+P (pause).
 - La molette ne modifie jamais une liste ou un champ qui n'a pas le focus.
+- **Lecteurs d'écran** (NVDA, Narrateur, JAWS) : quand l'un d'eux démarre après
+  dictap, dictap remet son écoute de la touche en priorité 3 puis 10 secondes
+  plus tard. Sans cela, le lecteur d'écran verrait la touche avant dictap et
+  annoncerait en boucle « verrouillage majuscule » pendant la dictée. Dans les
+  premières secondes après le lancement du lecteur d'écran, l'annonce peut
+  encore se produire.
 - Commandes exposées aux lecteurs d'écran (UI Automation) avec rôle et nom ;
   changements de statut annoncés ; confirmations par boîtes de dialogue
   natives (« Annuler » par défaut).
@@ -159,8 +165,9 @@ Dans `%LOCALAPPDATA%\dictap\` :
 - Tests : `.venv\Scripts\python.exe -m unittest discover -s tests -v`
 - Tests du vrai presse-papiers (sauvegardé puis remis) :
   `set DICTAP_CLIPBOARD_TESTS=1` puis `.venv\Scripts\python.exe -m unittest tests.test_clipboard -v`
-- Tests des vrais hooks clavier/souris (deux appuis de Maj injectés) :
-  `set DICTAP_HOOK_TESTS=1` puis `.venv\Scripts\python.exe -m unittest tests.test_inputwatch -v`
+- Tests des vrais hooks clavier/souris (appuis de Maj et de F24 injectés) :
+  `set DICTAP_HOOK_TESTS=1` puis
+  `.venv\Scripts\python.exe -m unittest tests.test_inputwatch tests.test_hotkey -v`
 - Architecture : le moteur (`dictap.py`) ne dépend d'aucune bibliothèque
   graphique ; l'interface lit sa file d'événements.
 
@@ -168,7 +175,8 @@ Dans `%LOCALAPPDATA%\dictap\` :
 |---|---|
 | `interface.py` | Interface PySide6 (Qt 6) |
 | `dictap.py` | Moteur : touche, micro, transcription, collage, statistiques |
-| `hotkey.py` | Automate des gestes + hook clavier par scan code |
+| `hotkey.py` | Automate des gestes, écoute de la touche, surveillance des lecteurs d'écran |
+| `winhook.py` | Hooks clavier Windows réinstallables, liste des processus |
 | `audio.py` | Micros, enregistrement, niveau, test |
 | `gpu.py` | Carte graphique : DLL NVIDIA, détection |
 | `models.py` | Modèles : cache, tailles, téléchargement annulable |

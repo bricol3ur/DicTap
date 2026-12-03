@@ -4,12 +4,16 @@ hotkey.py - détection de la touche de dictée.
 Trois parties :
   1. HotkeyFSM      : automate pur (aucune dépendance clavier/audio/Tk), piloté
                       par des horodatages fournis de l'extérieur -> testable.
-  2. HotkeyListener : branche l'automate sur la librairie `keyboard`.
-                      Le hook système ne fait QUE déposer l'événement dans une
-                      file et rendre la main (Windows retire silencieusement un
-                      hook bas niveau trop lent : doc LowLevelKeyboardProc,
-                      LowLevelHooksTimeout). Un thread dédié consomme la file.
-  3. capture_next_key : attend le prochain appui pour choisir une nouvelle touche.
+  2. HotkeyListener : branche l'automate sur un hook clavier propre à dictap
+                      (winhook.KeyboardHook, réinstallable). Le hook système ne
+                      fait QUE déposer l'événement dans une file et rendre la
+                      main (Windows retire silencieusement un hook bas niveau
+                      trop lent : doc LowLevelKeyboardProc, LowLevelHooksTimeout).
+                      Un thread dédié consomme la file.
+     ScreenReaderWatch : remet ce hook en tête de chaîne quand un lecteur
+                      d'écran (NVDA, Narrateur, JAWS) démarre après dictap.
+  3. capture_next_key : attend le prochain appui pour choisir une nouvelle touche
+                      (bibliothèque `keyboard`, hook temporaire).
 
 La touche est identifiée par son SCAN CODE (position physique), jamais par son
 nom : sur Windows français, `keyboard` nomme Verr Maj « verr.maj » et non
@@ -209,17 +213,40 @@ class HotkeyFSM:
 
 
 # ======================================================================
-#  2. Listener (branchement sur la librairie keyboard)
+#  2. Listener (hook clavier propre à dictap, réinstallable : winhook)
 # ======================================================================
 _STOP = object()
+
+WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP = 0x0100, 0x0101, 0x0104, 0x0105
+VK_PACKET = 0xE7                # caractères Unicode envoyés par SendInput : ignorés
+_FAKE_ALT = 0x10 | 0x20         # 2e Alt injecté observé parfois : ignoré
+
+
+def classify_key(msg, scan_code, vk, flags, hotkey_scan, suppress):
+    """
+    Que faire d'un événement clavier (fonction pure, mêmes règles que la
+    bibliothèque keyboard utilisée avant le palier A3) ?
+    Retourne (événement pour l'automate ou None, bloquer ?).
+    """
+    if vk == VK_PACKET or flags & _FAKE_ALT == _FAKE_ALT:
+        return None, False
+    code = scan_code or -vk
+    is_down = msg in (WM_KEYDOWN, WM_SYSKEYDOWN)
+    is_up = msg in (WM_KEYUP, WM_SYSKEYUP)
+    if code == hotkey_scan and (is_down or is_up):
+        return ("hotkey", "down" if is_down else "up"), suppress
+    if is_down:
+        return ("other", code), False
+    return None, False
 
 
 class HotkeyListener:
     """
-    Installe les hooks clavier et fait tourner l'automate dans un thread dédié.
+    Installe le hook clavier et fait tourner l'automate dans un thread dédié.
     `on_action(action, t)` est appelé depuis ce thread (t = instant monotone de
     l'événement déclencheur) : il doit rendre la main vite (le moteur dépose
     lui-même le travail dans sa propre file).
+    reinstall() remet le hook en tête de chaîne (lecteur d'écran démarré après).
     """
 
     def __init__(self, scan_code, suppress, fsm, on_action):
@@ -228,49 +255,50 @@ class HotkeyListener:
         self.fsm = fsm
         self.on_action = on_action
         self._events = queue.Queue()
-        self._hooks = []
+        self._hook = None
         self._thread = None
         self._running = False
 
-    # ---------- Hooks (thread système : uniquement mettre en file) ----------
-    def _on_hotkey(self, event):
-        self._events.put(("hotkey", event.event_type, time.monotonic()))
-        return not self.suppress     # False = touche neutralisée
-
-    def _on_any(self, event):
-        if event.scan_code != self.scan_code and event.event_type == "down":
-            self._events.put(("other", event.scan_code, time.monotonic()))
+    # ---------- Hook (thread système : uniquement mettre en file) ----------
+    def _on_key_event(self, msg, scan_code, vk, flags):
+        event, block = classify_key(msg, scan_code, vk, flags, self.scan_code, self.suppress)
+        if event is not None:
+            self._events.put((event[0], event[1], time.monotonic()))
+        return block
 
     # ---------- Cycle de vie ----------
     def start(self):
         if self._running:
             return
-        import keyboard
+        from winhook import KeyboardHook
         self._running = True
         self._thread = threading.Thread(target=self._loop, name="hotkey-fsm", daemon=True)
         self._thread.start()
         try:
-            self._hooks.append(keyboard.hook(self._on_any, suppress=False))
-            self._hooks.append(
-                keyboard.hook_key(self.scan_code, self._on_hotkey, suppress=self.suppress))
+            self._hook = KeyboardHook(self._on_key_event, name="hotkey-hook")
+            self._hook.start()
         except Exception:
             self.stop()
             raise
         log.info("Hook clavier installé (scan code %d, neutralisée=%s).",
                  self.scan_code, self.suppress)
 
+    def reinstall(self):
+        """Remet le hook en tête de chaîne Windows (depuis n'importe quel thread)."""
+        if self._running and self._hook is not None:
+            self._hook.reinstall()
+
     def stop(self):
-        """Retire les hooks. Si un enregistrement était en cours, CANCEL est émis."""
+        """Retire le hook. Si un enregistrement était en cours, CANCEL est émis."""
         if not self._running:
             return
-        import keyboard
         self._running = False
-        for remove in self._hooks:
+        if self._hook is not None:
             try:
-                keyboard.unhook(remove)
+                self._hook.stop()
             except Exception:
-                log.exception("Échec du retrait d'un hook clavier")
-        self._hooks = []
+                log.exception("Échec du retrait du hook clavier")
+            self._hook = None
         self._events.put(_STOP)
         if self._thread is not None and self._thread is not threading.current_thread():
             self._thread.join(timeout=2)
@@ -318,6 +346,86 @@ class HotkeyListener:
             self.on_action(action, t)
         except Exception:
             log.exception("Erreur pendant le traitement de l'action %s", action)
+
+
+# ======================================================================
+#  2 bis. Lecteurs d'écran : remettre le hook en tête de chaîne (palier A3)
+# ======================================================================
+# Un lecteur d'écran démarré APRÈS dictap installe son hook devant le nôtre :
+# il voit alors chaque répétition de la touche (NVDA annonçait « verrouillage
+# majuscule » en boucle). On réinstalle notre hook peu après son démarrage
+# (NVDA met ~2 s à s'initialiser), puis une 2e fois par sécurité.
+SCREEN_READERS = {"nvda.exe": "NVDA", "narrator.exe": "Narrateur", "jfw.exe": "JAWS"}
+REINSTALL_DELAYS_S = (3.0, 10.0)
+POLL_INTERVAL_S = 2.0
+
+
+class ScreenReaderWatch:
+    """Surveille l'apparition d'un lecteur d'écran et appelle on_due() aux bons moments."""
+
+    def __init__(self, on_due, list_procs=None, interval_s=POLL_INTERVAL_S,
+                 delays_s=REINSTALL_DELAYS_S):
+        self.on_due = on_due
+        self._list_procs = list_procs
+        self.interval_s = interval_s
+        self.delays_s = tuple(delays_s)
+        self._known = set()            # PID des lecteurs d'écran déjà vus
+        self._due = []                 # instants (monotones) des réinstallations prévues
+        self._stop = threading.Event()
+        self._thread = None
+        self._list_error_logged = False
+
+    def step(self, now, procs):
+        """
+        procs : [(pid, nom en minuscules)]. Retourne True si une réinstallation
+        est due maintenant. Un lecteur déjà présent au démarrage de dictap est
+        traité comme nouveau (il peut être encore en train de s'initialiser).
+        """
+        current = {pid: name for pid, name in procs if name in SCREEN_READERS}
+        for pid in set(current) - self._known:
+            log.info("Lecteur d'écran détecté (%s) : hook clavier remis en tête dans %s s.",
+                     SCREEN_READERS[current[pid]],
+                     " et ".join(f"{d:g}" for d in self.delays_s))
+            self._due.extend(now + d for d in self.delays_s)
+        self._known = set(current)
+        due = any(t <= now for t in self._due)
+        self._due = [t for t in self._due if t > now]
+        return due
+
+    def start(self):
+        if self._thread is not None:
+            return
+        if self._list_procs is None:
+            from winhook import list_processes
+            self._list_procs = list_processes
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run, name="screen-reader-watch",
+                                        daemon=True)
+        self._thread.start()
+
+    def stop(self, timeout=2.0):
+        thread = self._thread
+        if thread is None:
+            return
+        self._stop.set()
+        thread.join(timeout)
+        self._thread = None
+
+    def _run(self):
+        while not self._stop.is_set():
+            try:
+                procs = self._list_procs()
+            except Exception:
+                if not self._list_error_logged:
+                    log.exception("Liste des processus illisible : lecteurs d'écran non surveillés")
+                    self._list_error_logged = True
+                procs = None
+            if procs is not None and self.step(time.monotonic(), procs):
+                try:
+                    self.on_due()
+                except Exception:
+                    log.exception("Réinstallation du hook clavier impossible")
+            self._stop.wait(self.interval_s)
 
 
 # ======================================================================
