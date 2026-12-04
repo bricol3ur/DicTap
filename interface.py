@@ -815,12 +815,17 @@ class MainWindow(QMainWindow):
         self.detail.setMaximumHeight(90)
         self.detail.setPlaceholderText("Le texte complet de la dictée sélectionnée s'affiche ici.")
         self.detail.setAccessibleName("Texte complet de la dictée sélectionnée")
+        # Créé avant « Copier » : l'ordre de tabulation suit l'ordre visuel (WCAG 2.4.3).
+        self.clear_btn = QPushButton("Vider l'historique")
+        self.clear_btn.setAccessibleName("Vider l'historique des dictées")
+        self.clear_btn.setEnabled(False)               # rien à vider au départ
         self.copy_btn = QPushButton("Copier")
         self.copy_btn.setAccessibleName("Copier la dictée sélectionnée")
         hl.addWidget(self.history)
         hl.addWidget(self.detail)
         row = QHBoxLayout()
         row.addStretch(1)
+        row.addWidget(self.clear_btn)
         row.addWidget(self.copy_btn)
         hl.addLayout(row)
         root.addWidget(hist_box)
@@ -1075,6 +1080,7 @@ class MainWindow(QMainWindow):
         self.settings_btn.clicked.connect(lambda: self._open_settings())
         self.summary_btn.clicked.connect(lambda: self._open_settings(tab=0))   # Réglages
         self.copy_btn.clicked.connect(self._copy_selected)
+        self.clear_btn.clicked.connect(self._clear_history)
         self.history.copy_requested.connect(self._copy_selected)
         self.history.itemSelectionChanged.connect(self._on_history_selection)
         self.mic_combo.currentIndexChanged.connect(self._on_mic_changed)
@@ -1598,6 +1604,23 @@ class MainWindow(QMainWindow):
         self.history.selectRow(0)
         self.history.scrollToTop()
         self.detail.setPlainText(text)
+        self.clear_btn.setEnabled(True)
+
+    def _clear_history(self):
+        """Vide le tableau et le détail (mémoire seulement : rien n'est écrit sur le disque).
+
+        Le presse-papiers n'est pas touché. Le bouton se grise une fois vide : si c'est
+        lui qui avait le focus, celui-ci passe au tableau (vide, annoncé comme tel) pour
+        ne pas être perdu. Message annoncé aux lecteurs d'écran (WCAG 4.1.3).
+        """
+        had_focus = self.clear_btn.hasFocus()
+        self.history.clearSelection()
+        self.history.setRowCount(0)
+        self.detail.clear()
+        self.clear_btn.setEnabled(False)
+        if had_focus:
+            self.history.setFocus(Qt.OtherFocusReason)
+        self._announce("Historique vidé")
 
     def _selected_text(self):
         rows = self.history.selectionModel().selectedRows()

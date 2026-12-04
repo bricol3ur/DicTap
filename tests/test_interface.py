@@ -265,6 +265,57 @@ class HistorySelectionTests(unittest.TestCase):
         self.assertEqual(self.selected_rows(), [0])
         self.assertEqual(self.win.detail.toPlainText(), f"dictée {size + 4}")
 
+    # --- bouton « Vider l'historique »
+    def test_clear_button_disabled_until_first_dictation(self):
+        self.assertFalse(self.win.clear_btn.isEnabled())
+        self.dictate("10:00:00", "bonjour")
+        self.assertTrue(self.win.clear_btn.isEnabled())
+
+    def test_clear_history_empties_table_and_detail(self):
+        self.dictate("10:00:00", "un")
+        self.dictate("10:00:05", "deux")
+        self.win.clear_btn.click()
+        APP.processEvents()
+        self.assertEqual(self.win.history.rowCount(), 0)
+        self.assertEqual(self.win.detail.toPlainText(), "")
+        self.assertFalse(self.win.clear_btn.isEnabled())
+        self.assertIsNone(self.win._selected_text())
+
+    def test_clear_history_announces_and_does_not_touch_clipboard(self):
+        self.dictate("10:00:00", "un")
+        with mock.patch.object(self.win, "_announce") as announce,                 mock.patch.object(self.win.engine, "copy_text") as copy_text:
+            self.win.clear_btn.click()
+        announce.assert_called_once_with("Historique vidé")
+        copy_text.assert_not_called()                  # le presse-papiers n'est pas touché
+
+    def test_dictation_after_clear_works_and_reenables_button(self):
+        self.dictate("10:00:00", "avant")
+        self.win.clear_btn.click()
+        self.dictate("10:01:00", "après")
+        self.assertEqual(self.win.history.rowCount(), 1)
+        self.assertEqual(self.win.detail.toPlainText(), "après")
+        self.assertTrue(self.win.clear_btn.isEnabled())
+
+    def test_clear_button_has_accessible_name_and_comes_before_copy(self):
+        self.assertIn("Vider", self.win.clear_btn.accessibleName())
+        layout = self.win.copy_btn.parentWidget().layout()
+        idx = lambda w: next(i for i in range(layout.count())
+                             if layout.itemAt(i).layout() and
+                             layout.itemAt(i).layout().indexOf(w) >= 0)
+        row = layout.itemAt(idx(self.win.copy_btn)).layout()
+        self.assertLess(row.indexOf(self.win.clear_btn), row.indexOf(self.win.copy_btn))
+
+    def test_clear_with_focus_on_button_moves_focus_to_table(self):
+        self.win.show()
+        self.dictate("10:00:00", "un")
+        self.win.clear_btn.setFocus()
+        APP.processEvents()
+        if not self.win.clear_btn.hasFocus():
+            self.skipTest("fenêtre non active dans cet environnement")
+        self.win.clear_btn.click()
+        APP.processEvents()
+        self.assertTrue(self.win.history.hasFocus())
+
     def test_multiline_text_shown_in_full(self):
         self.dictate("11:00:00", "ligne un\nligne deux")
         self.assertEqual(self.win.detail.toPlainText(), "ligne un\nligne deux")
