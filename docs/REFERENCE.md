@@ -1,0 +1,158 @@
+# DicTap — référence détaillée
+
+*Le guide d'installation et d'utilisation rapide est dans le [README](../README.md). Cette page détaille le comportement exact de DicTap.*
+
+## Gestes
+
+| Geste | Effet |
+|---|---|
+| **Maintenir** la touche (≥ 0,20 s) | Enregistre tant que la touche est enfoncée, transcrit au relâchement |
+| **Double appui** (deux appuis courts en < 0,35 s) | Mode **mains libres** : enregistre sans tenir la touche |
+| Un appui pendant le mains libres | Arrête et transcrit |
+| **Maj + la touche** | Fonction normale de la touche (avec Verr Maj : verrouille les majuscules), aucune dictée |
+| **Échap** pendant un enregistrement | Annule (rien n'est collé) |
+| Appui court isolé, ou autre touche pendant l'armement | Ignoré (appui accidentel) |
+| Touche pendant le chargement d'un modèle | Ignorée, avec un message |
+| **Alt+P** dans la fenêtre | Pause / Reprendre |
+| **Ctrl+Q** dans la fenêtre | Quitter DicTap (fermer la fenêtre le garde actif près de l'horloge) |
+
+### Sons (case « Bip »)
+
+| Moment | Son |
+|---|---|
+| Début d'enregistrement en **mains libres** | bip aigu |
+| Début d'enregistrement en **maintien** | aucun (il tomberait sur la parole) |
+| **Texte collé** (lu par l'application) | bip de confirmation |
+| Échap | bip grave |
+| Erreur : rien compris, transcription impossible, collage non confirmé ou impossible, micro inaccessible, aucun modèle chargé | double bip grave |
+
+Les sons sont joués sur la sortie audio par défaut de Windows, précédés de
+0,25 s de silence : sans cela, une enceinte Bluetooth en veille avale les sons
+courts. Un appui trop court (accidentel) reste silencieux.
+
+Pendant la pause, la touche retrouve sa fonction normale. Tout enregistrement
+(maintien ou mains libres) s'arrête tout seul après 10 minutes (réglable).
+
+La touche est configurable (« Changer la touche… »), utile si une autre app
+(ex. Wispr Flow) utilise déjà Verr Maj. Elle est identifiée par sa position
+physique (scan code), donc indépendante de la langue du clavier.
+
+## Carte graphique ou processeur
+
+| Réglage « Calcul » | Comportement |
+|---|---|
+| **Automatique** (défaut) | Carte graphique NVIDIA si elle fonctionne, sinon processeur |
+| Carte graphique (GPU) | Idem, mais choix explicite |
+| Processeur (CPU) | Toujours le processeur |
+
+- Sur carte graphique : modèle **large-v3-turbo**, précision `int8_float16`,
+  beam 5 (environ 1,2 s par dictée, mesuré sur GTX 1660 SUPER).
+- Repli sur processeur : modèle **small**, `int8`, beam 5 (environ 1,9 s).
+- Au chargement, une vraie transcription de test vérifie la carte graphique.
+  En cas d'échec (pilote, mémoire, bibliothèque manquante), dictap passe sur le
+  processeur et affiche la raison. Si la carte échoue en pleine dictée, la même
+  dictée est retranscrite sur le processeur.
+- Chaque matériel garde son propre modèle.
+
+### Choisir le modèle
+
+La liste ne change **rien** tant que tu ne valides pas (Entrée ou clic). Une
+confirmation est ensuite demandée :
+- modèle déjà présent : « Charger » (la dictée est indisponible quelques
+  secondes) ;
+- modèle absent : « Télécharger » ; barre de progression, bouton « Annuler le
+  téléchargement » ; tu peux continuer à dicter pendant le téléchargement.
+
+| Modèle | Taille | Usage |
+|---|---|---|
+| tiny | ~75 Mo | très rapide, précision faible |
+| base | 148 Mo | rapide, phrases simples |
+| small | 486 Mo | bon compromis sur processeur |
+| medium | 1,5 Go | meilleur en français, lent sur processeur |
+| **large-v3-turbo** | 1,6 Go | très précis, rapide sur carte graphique |
+| large-v3 | ~3,1 Go | le plus précis, le plus lent |
+
+Après le premier téléchargement, dictap ne se connecte plus à Internet.
+
+## Collage et presse-papiers
+
+dictap utilise le **rendu différé** du presse-papiers Windows : il fournit le
+texte **au moment exact où l'application active le lit**, puis remet l'ancien
+contenu texte (désactivable). Conséquences :
+- plus de risque de coller un ancien texte, même dans une application lente ;
+- si rien n'est lu en 3 s, l'ancien contenu n'est pas restauré et la dictée
+  reste disponible (Ctrl+V) ;
+- si une autre application copie entre-temps, sa copie est conservée ;
+- un ancien contenu non textuel (image, fichiers) n'est pas restauré.
+
+Les dictées sont marquées pour être **exclues de l'historique Win+V et du
+presse-papiers cloud** (formats Microsoft dédiés).
+
+## Interface
+
+- **Statut** (texte + symbole + couleur), recopié dans le titre de la fenêtre ;
+  jauge du micro ; bouton Pause / Reprendre (focus initial).
+- **Dernières dictées** : heure + texte, en mémoire seulement. Entrée, Ctrl+C
+  ou « Copier » copie la dictée sélectionnée. Chaque nouvelle dictée est
+  sélectionnée et affichée automatiquement, sans prendre le focus ni passer
+  dictap au premier plan (le collage reste dans l'application active) ;
+  « Texte collé » n'est annoncé que si la fenêtre dictap est active.
+- **Espace entre deux dictées** (case cochée par défaut) : une dictée qui suit
+  directement la précédente, au même endroit, est précédée d'un espace. Aucun
+  espace si une touche a été appuyée ou un clic fait entre les deux (le curseur
+  a pu bouger : jamais d'espace en début de ligne), ni pour les langues écrites
+  sans espaces (japonais, chinois, thaï…). Pour le savoir, dictap compte les
+  appuis de touche et de bouton de souris : un simple compteur, sans touche ni
+  position, jamais journalisé.
+- **Point final** : si Whisper l'oublie (fréquent sur une phrase courte), un
+  point est ajouté quand la dictée finit par une lettre ou un chiffre (rien
+  pour les langues écrites sans espaces). Limite connue : une phrase dictée en
+  plusieurs morceaux reçoit un point à la fin de chaque morceau. Une case pour
+  désactiver ce comportement pourra venir après la bêta si les testeurs la
+  demandent.
+- **Réglages** (enregistrés immédiatement, « ✓ Enregistré ») : micro + test 3 s,
+  touche, calcul, modèle, langue, bip, presse-papiers, délais, dossier des
+  journaux.
+- **Statistiques** : mots dictés, dictées, vitesse moyenne (mots par minute),
+  temps de parole, série de jours consécutifs et record ; par configuration
+  (dictées, temps moyen de transcription, délai moyen entre le relâchement de
+  la touche et le collage réel) ; 14 derniers jours. « Remettre à zéro » avec
+  confirmation. **Uniquement des nombres : jamais de texte.**
+
+### Accessibilité
+
+- Tout au clavier : Tab / Maj+Tab, Entrée, Espace, flèches ; focus visible
+  (bordure jaune clair) ; Alt+M (micro), Alt+C (calcul), Alt+D (modèle),
+  Alt+L (langue), Alt+P (pause).
+- La molette ne modifie jamais une liste ou un champ qui n'a pas le focus.
+- **Lecteurs d'écran** (NVDA, Narrateur, JAWS) : quand l'un d'eux démarre après
+  dictap, dictap remet son écoute de la touche en priorité 3 puis 10 secondes
+  plus tard. Sans cela, le lecteur d'écran verrait la touche avant dictap et
+  annoncerait en boucle « verrouillage majuscule » pendant la dictée. Dans les
+  premières secondes après le lancement du lecteur d'écran, l'annonce peut
+  encore se produire.
+- Commandes exposées aux lecteurs d'écran (UI Automation) avec rôle et nom ;
+  changements de statut annoncés ; confirmations par boîtes de dialogue
+  natives (« Annuler » par défaut).
+- Contrastes WCAG AA ; la fenêtre s'adapte à l'écran et défile si besoin.
+
+## Fichiers de données
+
+Dans `%LOCALAPPDATA%\dictap\` :
+- `config.json` : réglages ;
+- `stats.json` : statistiques (nombres et dates seulement) ;
+- `dictap.log` : journal (rotation 1 Mo × 3). Le texte dicté n'y est jamais
+  écrit ; pour chaque dictée : modèle, matériel, durées, température,
+  confiance, charge du processeur, délai de lecture par l'application cible.
+
+## Dépannage
+
+- **Rien ne se passe** : ouvre le journal (Paramètres > Réglages > « Ouvrir le dossier des journaux »,
+  ou `%LOCALAPPDATA%\dictap\dictap.log`) et joins-le à ton signalement : il ne contient pas le texte dicté.
+- **Le micro ne capte rien** : « Tester le micro (3 s) » en parlant ; vérifie
+  Paramètres Windows > Confidentialité > Microphone.
+- **« Collage non confirmé »** : l'application n'a pas lu le presse-papiers ;
+  la dictée y est, fais Ctrl+V.
+- **Pas de collage dans une app lancée en administrateur** : Windows empêche une
+  app normale d'envoyer des touches à une app élevée.
+- **Conflit sur Verr Maj** avec une autre app : change la touche.
