@@ -19,7 +19,7 @@ plan validé, application, tests, commit, test réel guidé une action à la foi
    - [ ] Ligne de rappel (voir « En cours »).
 2. **C : exécutable**
    - [x] `.exe` sans terminal (C1, testé en réel le 4 décembre 2026).
-   - [ ] Raccourci Bureau, icône près de l'horloge, fermeture qui laisse tourner la dictée (C2).
+   - [x] Icône près de l'horloge, fermeture qui laisse tourner la dictée, instance unique, script de raccourci Bureau (C2) : écrit, à valider en réel avec le nouvel exe.
    - [x] Modèle téléchargé au premier lancement avec progression (C3, testé en réel).
    - [x] Journal du premier lancement vérifié (aucune erreur, aucun texte dicté).
    - [x] `build_exe.bat` testé.

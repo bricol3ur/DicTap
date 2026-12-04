@@ -34,13 +34,15 @@ import time
 
 import numpy as np
 from PySide6.QtCore import QEvent, QObject, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import (QAccessible, QColor, QFont, QIcon, QKeySequence,
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
+from PySide6.QtGui import (QAccessible, QAction, QColor, QFont, QIcon, QKeySequence,
                            QLinearGradient, QPainter, QPalette, QPixmap, QShortcut)
 from PySide6.QtWidgets import (QAbstractItemView, QAbstractSpinBox, QApplication, QCheckBox,
                                QComboBox, QDialog, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout,
                                QHeaderView, QLabel, QMainWindow, QMessageBox, QPlainTextEdit,
                                QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QTableWidget,
-                               QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
+                               QSystemTrayIcon, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import QMenu
 
 try:
     from PySide6.QtGui import QAccessibleAnnouncementEvent
@@ -488,6 +490,7 @@ def shortcut_rows(hotkey_label):
         ("Échap", "Annuler l'enregistrement en cours (rien n'est collé)"),
         ("Alt+P", "Mettre en pause ou reprendre la dictée"),
         ("Ctrl+virgule", "Ouvrir les paramètres"),
+        ("Ctrl+Q", "Quitter DicTap (fermer la fenêtre le garde actif près de l'horloge)"),
         ("Entrée ou Ctrl+C", "Dans l'historique : copier la dictée sélectionnée"),
         ("Échap", "Dans les paramètres : fermer la fenêtre"),
     ]
@@ -644,6 +647,11 @@ class MainWindow(QMainWindow):
         self._last_status_text = ""
         self._status_text = ""
         self._download = None          # {"model", "key", "announced": set()}
+        self._really_quit = False
+        self._tray = None
+        self._tray_pause = None
+        self._tray_hint_shown = False
+        self._instance_server = None
 
         self.setWindowTitle("DicTap")
         try:
@@ -679,7 +687,10 @@ class MainWindow(QMainWindow):
         self._pause_shortcut.activated.connect(self._on_pause_clicked)
         self._settings_shortcut = QShortcut(QKeySequence("Ctrl+,"), self)
         self._settings_shortcut.activated.connect(self._open_settings)
+        self._quit_shortcut = QShortcut(QKeySequence("Ctrl+Q"), self)
+        self._quit_shortcut.activated.connect(self._quit_app)
         QApplication.instance().focusChanged.connect(self._on_focus_changed)
+        self._build_tray()
 
         self._set_status("loading", "Démarrage…", "Préparation du moteur de dictée.")
 
@@ -931,10 +942,16 @@ class MainWindow(QMainWindow):
         self.space_check.setAccessibleDescription(
             "Seulement si la dictée suit la précédente au même endroit, "
             "sans touche ni clic entre les deux")
+        self.tray_check = QCheckBox("Garder DicTap actif près de l'horloge quand je ferme la fenêtre")
+        self.tray_check.setAccessibleName(
+            "Garder DicTap actif près de l'horloge quand je ferme la fenêtre")
+        self.tray_check.setAccessibleDescription(
+            "Décoché : fermer la fenêtre quitte DicTap. Dans tous les cas, Ctrl+Q quitte.")
         opt_box = QVBoxLayout()
         opt_box.addWidget(self.beep_check)
         opt_box.addWidget(self.clip_check)
         opt_box.addWidget(self.space_check)
+        opt_box.addWidget(self.tray_check)
         form.addRow(QLabel("Options"), opt_box)
 
         # Délais
@@ -1047,6 +1064,7 @@ class MainWindow(QMainWindow):
         self.beep_check.setChecked(s["beep"])
         self.clip_check.setChecked(s["restore_clipboard"])
         self.space_check.setChecked(s["space_between_dictations"])
+        self.tray_check.setChecked(s["close_to_tray"])
         self.hold_spin.setValue(s["hold_threshold_s"])
         self.tap_spin.setValue(s["double_tap_window_s"])
         self.max_spin.setValue(max(1, round(s["max_recording_s"] / 60)))
@@ -1075,6 +1093,7 @@ class MainWindow(QMainWindow):
         self.beep_check.toggled.connect(lambda v: self._apply(beep=v))
         self.clip_check.toggled.connect(lambda v: self._apply(restore_clipboard=v))
         self.space_check.toggled.connect(lambda v: self._apply(space_between_dictations=v))
+        self.tray_check.toggled.connect(lambda v: self._apply(close_to_tray=v))
         for spin in (self.hold_spin, self.tap_spin, self.max_spin):
             spin.valueChanged.connect(lambda _v: self._timing_timer.start())
         self.logs_btn.clicked.connect(self._open_logs)
@@ -1131,6 +1150,8 @@ class MainWindow(QMainWindow):
         self.status_label.setAccessibleName(f"Statut : {text}")
         self.hint_label.setText(hint)
         self.setWindowTitle(f"DicTap — {text}")
+        if self._tray is not None:
+            self._tray.setToolTip(f"DicTap — {text}")
         # Lu par NVDA quand le focus arrive sur Pause (premier élément)
         self.pause_btn.setAccessibleDescription(
             f"Statut : {text}. {hint} Raccourci Alt+P.")
@@ -1296,6 +1317,8 @@ class MainWindow(QMainWindow):
         text = "Reprendre" if paused else "Pause"
         self.pause_btn.setText(text)
         self.pause_btn.setAccessibleName(text)
+        if self._tray_pause is not None:
+            self._tray_pause.setText("Reprendre la dictée" if paused else "Mettre en pause")
 
     def _on_pause_clicked(self):
         if self._paused:
@@ -1636,6 +1659,68 @@ class MainWindow(QMainWindow):
             log.exception("Ouverture du dossier des journaux impossible")
             self._notice(f"Impossible d'ouvrir le dossier : {exc}")
 
+    # --- Zone de notification (près de l'horloge)
+    def _build_tray(self):
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            log.info("Pas de zone de notification : fermer la fenêtre quitte DicTap.")
+            return
+        tray = QSystemTrayIcon(self.windowIcon(), self)
+        tray.setToolTip("DicTap")
+        menu = QMenu(self)
+        show_act = QAction("Afficher DicTap", menu)
+        show_act.triggered.connect(self._show_from_tray)
+        self._tray_pause = QAction("Mettre en pause", menu)
+        self._tray_pause.triggered.connect(self._on_pause_clicked)
+        settings_act = QAction("Paramètres", menu)
+        settings_act.triggered.connect(lambda: (self._show_from_tray(), self._open_settings()))
+        quit_act = QAction("Quitter DicTap", menu)
+        quit_act.triggered.connect(self._quit_app)
+        for act in (show_act, self._tray_pause, settings_act):
+            menu.addAction(act)
+        menu.addSeparator()
+        menu.addAction(quit_act)
+        tray.setContextMenu(menu)
+        tray.activated.connect(self._on_tray_activated)
+        tray.show()
+        self._tray = tray
+        self._tray_menu = menu                   # garder une référence
+
+    def _on_tray_activated(self, reason):
+        if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
+            self._show_from_tray()
+
+    def _show_from_tray(self):
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        QTimer.singleShot(0, lambda: self.pause_btn.setFocus(Qt.OtherFocusReason))
+
+    def _quit_app(self):
+        """Quitte vraiment (Ctrl+Q, menu de la zone de notification)."""
+        self._really_quit = True
+        self.close()
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
+
+    def _hides_to_tray(self):
+        return (self._tray is not None and self.settings["close_to_tray"]
+                and not self._really_quit)
+
+    def start_instance_server(self, name):
+        """Une seule instance : un second lancement nous demande de nous afficher."""
+        QLocalServer.removeServer(name)
+        server = QLocalServer(self)
+        if server.listen(name):
+            server.newConnection.connect(self._on_instance_wake)
+            self._instance_server = server
+
+    def _on_instance_wake(self):
+        sock = self._instance_server.nextPendingConnection()
+        if sock is not None:
+            sock.close()
+        self._show_from_tray()
+
     # --- Fenêtre Paramètres
     def _open_settings(self, tab=None):
         """tab=None : dernier onglet visité ; tab=n : onglet imposé (la cible d'un lien prime)."""
@@ -1662,7 +1747,20 @@ class MainWindow(QMainWindow):
 
     # --- Fermeture
     def closeEvent(self, event):
+        if self._hides_to_tray():
+            event.ignore()
+            self.hide()                      # DicTap reste actif près de l'horloge
+            if not self._tray_hint_shown:
+                self._tray_hint_shown = True
+                self._tray.showMessage(
+                    "DicTap reste actif",
+                    "La dictée continue de fonctionner. Clic sur l'icône pour rouvrir la "
+                    "fenêtre, Ctrl+Q ou le menu de l'icône pour quitter.",
+                    QSystemTrayIcon.Information, 6000)
+            return
         self._poll_timer.stop()
+        if self._tray is not None:
+            self._tray.hide()
         self.engine.shutdown()
         super().closeEvent(event)
 
@@ -1707,6 +1805,7 @@ def build_app(argv=None):
     _set_app_user_model_id()
     app = QApplication.instance() or QApplication(argv or sys.argv)
     app.setStyle("Fusion")
+    app.setQuitOnLastWindowClosed(False)       # la zone de notification garde l'application
     try:
         app.setWindowIcon(QIcon(resource_path("assets/dictap.ico")))
     except Exception:
@@ -1721,9 +1820,28 @@ def build_app(argv=None):
     return app, window, engine
 
 
+INSTANCE_NAME = "DicTap-instance-unique"
+
+
+def _wake_running_instance():
+    """Si DicTap tourne déjà, lui demande de s'afficher et retourne True."""
+    sock = QLocalSocket()
+    sock.connectToServer(INSTANCE_NAME)
+    if sock.waitForConnected(300):
+        sock.disconnectFromServer()
+        return True
+    return False
+
+
 def main():
     try:
+        _set_app_user_model_id()           # avant toute fenêtre : icône du logo dans la barre des tâches
+        qapp = QApplication.instance() or QApplication(sys.argv)
+        if _wake_running_instance():
+            log.info("DicTap tourne déjà : fenêtre existante réveillée.")
+            sys.exit(0)
         app, window, engine = build_app()
+        window.start_instance_server(INSTANCE_NAME)
         window.show()
         engine.start()
         sys.exit(app.exec())

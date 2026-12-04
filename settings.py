@@ -45,6 +45,7 @@ DEFAULTS = {
     "restore_clipboard":   True,
     "space_between_dictations": True,   # espace devant une dictée qui suit la précédente
     "history_size":        20,
+    "close_to_tray":       True,        # fermer la fenêtre garde DicTap actif (zone de notification)
 }
 
 
@@ -104,6 +105,7 @@ VALIDATORS = {
     "restore_clipboard":   _is_bool,
     "space_between_dictations": _is_bool,
     "history_size":        _is_int_in(1, 200),
+    "close_to_tray":       _is_bool,
 }
 assert set(VALIDATORS) == set(DEFAULTS)
 

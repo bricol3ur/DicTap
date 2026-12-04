@@ -57,7 +57,7 @@ class FakeEngine:
         self.downloading = None
 
     def shutdown(self):
-        pass
+        self.shut_down = True
 
 
 class HistorySelectionTests(unittest.TestCase):
@@ -175,6 +175,50 @@ class HistorySelectionTests(unittest.TestCase):
     def test_download_main_row_is_on_the_main_page(self):
         self.assertTrue(self.win.content.isAncestorOf(self.win.download_main_row))
         self.assertFalse(self.win.content.isAncestorOf(self.win.download_row))
+
+    # --- zone de notification : fermer la fenêtre garde DicTap actif
+    def _fake_tray(self):
+        self.win._tray = mock.Mock()
+        self.win._tray_pause = mock.Mock()
+
+    def test_close_without_tray_quits(self):
+        self.assertIsNone(self.win._tray)                 # écran simulé : pas de zone de notif
+        self.assertFalse(self.win._hides_to_tray())
+
+    def test_close_hides_to_tray_and_engine_keeps_running(self):
+        self._fake_tray()
+        self.win.show()
+        self.win.close()
+        self.assertTrue(self.win.isHidden())
+        self.assertFalse(getattr(self.win.engine, "shut_down", False))
+        self.win._tray.showMessage.assert_called_once()    # info la première fois seulement
+        self.win.show()
+        self.win.close()
+        self.win._tray.showMessage.assert_called_once()
+
+    def test_checkbox_off_means_close_quits(self):
+        self._fake_tray()
+        self.win.tray_check.setChecked(False)
+        self.assertFalse(self.settings["close_to_tray"])
+        self.assertFalse(self.win._hides_to_tray())
+
+    def test_quit_really_quits(self):
+        self._fake_tray()
+        with mock.patch.object(interface.QApplication, "quit") as quit_app:
+            self.win._quit_app()
+        quit_app.assert_called_once()
+        self.assertTrue(self.win.engine.shut_down)
+        self.win._tray.hide.assert_called()
+
+    def test_tray_settings_default_and_shortcut_listed(self):
+        self.assertTrue(self.settings["close_to_tray"])
+        rows = dict(interface.shortcut_rows("Verr Maj"))
+        self.assertIn("Ctrl+Q", rows)
+
+    def test_status_tooltip_follows_status_in_tray(self):
+        self._fake_tray()
+        self.win._set_status("ready", "Prêt", "indice")
+        self.win._tray.setToolTip.assert_called_with("DicTap — Prêt")
 
     def test_summary_line_never_widens_the_page(self):
         self.win._apply(mic_name="Un micro au nom vraiment très très long " * 4)

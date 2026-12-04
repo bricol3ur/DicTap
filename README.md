@@ -17,6 +17,7 @@ reste en mémoire et n'est jamais écrit sur le disque.
 | Appui court isolé, ou autre touche pendant l'armement | Ignoré (appui accidentel) |
 | Touche pendant le chargement d'un modèle | Ignorée, avec un message |
 | **Alt+P** dans la fenêtre | Pause / Reprendre |
+| **Ctrl+Q** dans la fenêtre | Quitter DicTap (fermer la fenêtre le garde actif près de l'horloge) |
 
 ### Sons (case « Bip »)
 

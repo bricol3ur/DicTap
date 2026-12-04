@@ -29,6 +29,7 @@ ni l'audio ni le texte ne quittent la machine.
 | **Échap** pendant un enregistrement | Annule, rien n'est collé |
 | **Alt+P** | Pause / reprise (la touche retrouve sa fonction normale en pause) |
 | **Ctrl+virgule** | Ouvre les Paramètres |
+| **Ctrl+Q** | Quitte DicTap (fermer la fenêtre le garde actif près de l'horloge) |
 
 - Durée maximale d'un enregistrement : 10 minutes (réglable), en maintien comme en mains libres.
 - Touche configurable (utile si une autre application, par exemple Wispr Flow, utilise déjà Verr Maj).
@@ -83,6 +84,7 @@ Bluetooth ne se rendort pas entre le début et la fin d'une dictée.
     série de jours consécutifs, détail par configuration et sur 14 jours,
     remise à zéro confirmée. **Uniquement des nombres, jamais de texte** ;
   - **Raccourcis** : liste claire des gestes et raccourcis, lisible par NVDA.
+- **Zone de notification** (près de l'horloge) : icône avec menu (Afficher, Pause, Paramètres, Quitter) et info-bulle du statut. Fermer la fenêtre garde DicTap actif (case dans les Réglages pour changer ce comportement). Une seule instance : relancer DicTap réveille la fenêtre existante.
 - Fenêtre stable : aucune barre de défilement parasite quand le texte du statut change.
 
 ### Accessibilité
