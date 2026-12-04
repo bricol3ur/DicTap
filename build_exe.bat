@@ -35,8 +35,8 @@ echo.
 
 ".venv\Scripts\python.exe" -m PyInstaller --noconfirm --noconsole --onedir ^
     --name "dictap" ^
-    --icon "dictap.ico" ^
-    --add-data "dictap.ico;." ^
+    --icon "assets\dictap.ico" ^
+    --add-data "assets;assets" ^
     --collect-all faster_whisper ^
     --collect-all sounddevice ^
     --collect-all keyboard ^

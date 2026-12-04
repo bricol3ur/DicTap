@@ -35,7 +35,7 @@ import time
 import numpy as np
 from PySide6.QtCore import QEvent, QObject, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (QAccessible, QColor, QFont, QIcon, QKeySequence,
-                           QLinearGradient, QPainter, QPalette, QShortcut)
+                           QLinearGradient, QPainter, QPalette, QPixmap, QShortcut)
 from PySide6.QtWidgets import (QAbstractItemView, QAbstractSpinBox, QApplication, QCheckBox,
                                QComboBox, QDialog, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout,
                                QHeaderView, QLabel, QMainWindow, QMessageBox, QPlainTextEdit,
@@ -535,7 +535,7 @@ class MainWindow(QMainWindow):
 
         self.setWindowTitle("DicTap")
         try:
-            self.setWindowIcon(QIcon(resource_path("dictap.ico")))
+            self.setWindowIcon(QIcon(resource_path("assets/dictap.ico")))
         except Exception:
             log.debug("Icône introuvable", exc_info=True)
 
@@ -574,6 +574,27 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     #  Construction
     # ------------------------------------------------------------------
+    LOGO_HEIGHT = 40          # px logiques ; net à 125 / 150 % (image source : 303 px de haut)
+
+    def _make_logo_label(self):
+        """Logo « DicTap » à la place du titre texte ; repli sur le texte si l'image manque."""
+        label = QLabel()
+        label.setFocusPolicy(Qt.NoFocus)
+        label.setAccessibleName("DicTap")           # l'image contient du texte
+        pix = QPixmap(resource_path("assets/logo_rect.png"))
+        if pix.isNull():
+            log.warning("Logo introuvable : titre texte à la place")
+            label.setText("DicTap")
+            label.setObjectName("appTitle")
+            return label
+        ratio = self.devicePixelRatioF()
+        scaled = pix.scaledToHeight(round(self.LOGO_HEIGHT * ratio), Qt.SmoothTransformation)
+        scaled.setDevicePixelRatio(ratio)
+        label.setPixmap(scaled)
+        label.setFixedHeight(self.LOGO_HEIGHT)
+        label.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        return label
+
     def _build_ui(self):
         self.scroll = QScrollArea(self)
         self.scroll.setWidgetResizable(True)
@@ -591,8 +612,7 @@ class MainWindow(QMainWindow):
         root.setSpacing(10)
 
         # --- En-tête
-        title = QLabel("DicTap")
-        title.setObjectName("appTitle")
+        title = self._make_logo_label()
         subtitle = QLabel("Dictée locale par Whisper · rien ne quitte ton PC")
         subtitle.setObjectName("muted")
         subtitle.setWordWrap(True)     # sinon sa largeur minimale force un défilement horizontal
