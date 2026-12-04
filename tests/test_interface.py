@@ -99,7 +99,18 @@ class HistorySelectionTests(unittest.TestCase):
     def test_summary_line_is_a_button_that_opens_settings(self):
         self.assertTrue(self.win.summary_btn.isEnabled())
         self.assertNotEqual(self.win.summary_btn.focusPolicy(), Qt.NoFocus)
-        self.assertIn("paramètres", self.win.summary_btn.accessibleDescription())
+        self.assertIn("Réglages", self.win.summary_btn.accessibleDescription())
+
+    def test_summary_opens_reglages_tab_even_if_another_was_last(self):
+        d = self.win.settings_dialog
+        d.tabs.setCurrentIndex(1)                         # dernier onglet visité : Statistiques
+        with mock.patch.object(d, "exec") as run:
+            self.win.summary_btn.click()                  # la ligne de rappel : toujours Réglages
+            run.assert_called_once()
+            self.assertEqual(d.tabs.currentIndex(), 0)
+            d.tabs.setCurrentIndex(2)
+            self.win.settings_btn.click()                 # le bouton : dernier onglet visité
+            self.assertEqual(d.tabs.currentIndex(), 2)
 
     def test_summary_line_never_widens_the_page(self):
         self.win._apply(mic_name="Un micro au nom vraiment très très long " * 4)

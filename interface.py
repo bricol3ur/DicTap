@@ -619,8 +619,8 @@ class MainWindow(QMainWindow):
         self.status_label.setFocusPolicy(Qt.NoFocus)   # texte, pas une commande
         self.summary_btn = SummaryButton()
         self.summary_btn.setAccessibleDescription(
-            "Active pour ouvrir les paramètres : langue, modèle et micro.")
-        self.summary_btn.setToolTip("Ouvrir les paramètres (Ctrl+virgule)")
+            "Active pour ouvrir l'onglet Réglages : langue, modèle et micro.")
+        self.summary_btn.setToolTip("Ouvrir les réglages")
         self.hint_label = QLabel()
         self.hint_label.setObjectName("mainHint")
         self.hint_label.setWordWrap(True)
@@ -933,8 +933,8 @@ class MainWindow(QMainWindow):
 
     def _connect_signals(self):
         self.pause_btn.clicked.connect(self._on_pause_clicked)
-        self.settings_btn.clicked.connect(self._open_settings)
-        self.summary_btn.clicked.connect(self._open_settings)
+        self.settings_btn.clicked.connect(lambda: self._open_settings())
+        self.summary_btn.clicked.connect(lambda: self._open_settings(tab=0))   # Réglages
         self.copy_btn.clicked.connect(self._copy_selected)
         self.history.copy_requested.connect(self._copy_selected)
         self.history.itemSelectionChanged.connect(self._on_history_selection)
@@ -1496,9 +1496,12 @@ class MainWindow(QMainWindow):
             self._notice(f"Impossible d'ouvrir le dossier : {exc}")
 
     # --- Fenêtre Paramètres
-    def _open_settings(self):
+    def _open_settings(self, tab=None):
+        """tab=None : dernier onglet visité ; tab=n : onglet imposé (la cible d'un lien prime)."""
         if self.settings_dialog.isVisible():
             return
+        if tab is not None:
+            self.settings_dialog.tabs.setCurrentIndex(tab)
         self.settings_dialog.set_shortcuts(self._hotkey_label)   # nom de touche à jour
         QTimer.singleShot(0, self.settings_dialog.focus_tabs)
         self.settings_dialog.exec()
