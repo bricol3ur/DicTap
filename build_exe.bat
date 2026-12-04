@@ -1,9 +1,9 @@
 @echo off
-REM build_exe.bat - genere le dossier dist\dictap\ (dictap.exe + bibliotheques).
+REM build_exe.bat - genere le dossier dist\DicTap\ (dictap.exe + bibliotheques).
 REM Mode --onedir (et non --onefile) : les DLL Qt restent des fichiers separes
 REM et remplacables, comme le demande la licence LGPL v3 de Qt / PySide6.
 REM Pre-requis : avoir lance installer.bat. PyInstaller est installe dans .venv.
-REM NON TESTE depuis la refonte.
+REM Teste le 2026-12-04 (voir CONTEXTE_CLAUDE.md).
 setlocal
 cd /d "%~dp0"
 
@@ -34,25 +34,29 @@ echo Generation (1 a 3 minutes)...
 echo.
 
 ".venv\Scripts\python.exe" -m PyInstaller --noconfirm --noconsole --onedir ^
-    --name "dictap" ^
+    --name "DicTap" ^
     --icon "assets\dictap.ico" ^
     --add-data "assets;assets" ^
     --collect-all faster_whisper ^
     --collect-all sounddevice ^
     --collect-all keyboard ^
+    --collect-all ctranslate2 ^
+    --collect-all onnxruntime ^
+    --collect-binaries nvidia.cublas ^
+    --collect-binaries nvidia.cuda_nvrtc ^
     --hidden-import "winsound" ^
     interface.py
 if errorlevel 1 goto :echec
 
 echo.
 echo Copie des textes de licence...
-xcopy /e /i /y "licenses" "dist\dictap\licenses" >nul
+xcopy /e /i /y "licenses" "dist\DicTap\licenses" >nul
 if errorlevel 1 goto :echec
 
 echo.
 echo ============================================
-echo   Succes : dist\dictap\dictap.exe
-echo   Distribue le dossier dist\dictap\ en entier
+echo   Succes : dist\DicTap\DicTap.exe
+echo   Distribue le dossier dist\DicTap\ en entier
 echo   (il contient le sous-dossier licenses\).
 echo   Le modele Whisper sera telecharge au premier lancement
 echo   dans %USERPROFILE%\.cache\huggingface\
