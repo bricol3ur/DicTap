@@ -277,9 +277,14 @@ class DownloadRow(QWidget):
     """
     Suivi d'un téléchargement : texte (« 35 % — 26 sur 75 Mo »), pourcentage en gros à côté
     de la barre, bouton Annuler. Deux exemplaires (page principale et onglet Réglages) pour
-    que le suivi reste visible même fenêtre Paramètres fermée. Ne disparaît jamais tout seul :
-    à la fin il garde le résultat jusqu'au téléchargement suivant.
+    que le suivi reste visible même fenêtre Paramètres fermée.
+    Fin du téléchargement : succès = message annoncé puis masqué après 10 s (l'information
+    survit dans la ligne de rappel et le statut) ; annulation ou erreur = message conservé
+    avec un bouton « Masquer » (la disparition dépend de l'utilisateur).
     """
+
+    dismissed = Signal(object)         # émis par « Masquer » : la fenêtre rend le focus
+    SUCCESS_VISIBLE_MS = 10_000
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -301,15 +306,26 @@ class DownloadRow(QWidget):
         bar_row.addWidget(self.pct)
         self.cancel = QPushButton("Annuler le téléchargement")
         self.cancel.setAccessibleName("Annuler le téléchargement du modèle")
+        self.dismiss = QPushButton("Masquer")
+        self.dismiss.setAccessibleName("Masquer le message de téléchargement")
+        self.dismiss.clicked.connect(lambda: self.dismissed.emit(self))
+        self.dismiss.hide()
         btn_row = QHBoxLayout()
         btn_row.addWidget(self.cancel)
+        btn_row.addWidget(self.dismiss)
         btn_row.addStretch(1)
+        self._hide_timer = QTimer(self)
+        self._hide_timer.setSingleShot(True)
+        self._hide_timer.setInterval(self.SUCCESS_VISIBLE_MS)
+        self._hide_timer.timeout.connect(self.hide)
         layout.addWidget(self.text)
         layout.addLayout(bar_row)
         layout.addLayout(btn_row)
         self.hide()
 
     def begin(self, name):
+        self._hide_timer.stop()
+        self.dismiss.hide()
         self.bar.setValue(0)
         self.pct.setText("0 %")
         self.text.setText(f"Téléchargement de {name}…")
@@ -322,13 +338,17 @@ class DownloadRow(QWidget):
         self.pct.setText(f"{pct} %")
         self.text.setText(f"Téléchargement de {name} : {done_mb:.0f} sur {total_mb:.0f} Mo")
 
-    def finish(self, text, pct=None):
-        """Garde le résultat à l'écran (jamais de disparition surprise)."""
+    def finish(self, text, pct=None, success=False):
+        """Succès : masqué après 10 s. Sinon : conservé, avec « Masquer »."""
         if pct is not None:
             self.bar.setValue(pct)
             self.pct.setText(f"{pct} %")
         self.text.setText(text)
         self.cancel.hide()
+        if success:
+            self._hide_timer.start()
+        else:
+            self.dismiss.show()
 
 
 # ======================================================================
@@ -1049,6 +1069,7 @@ class MainWindow(QMainWindow):
         self.model_combo.currentIndexChanged.connect(lambda _i: self._update_model_help())
         for row in self.download_rows:
             row.cancel.clicked.connect(self._on_cancel_download)
+            row.dismissed.connect(self._on_download_dismissed)
         self.lang_combo.currentIndexChanged.connect(
             lambda i: self._apply(language=self.lang_combo.itemData(i)))
         self.beep_check.toggled.connect(lambda v: self._apply(beep=v))
@@ -1500,6 +1521,13 @@ class MainWindow(QMainWindow):
                 self._download["announced"].add(step)
                 self._announce(f"Téléchargement : {step} %")
 
+    def _on_download_dismissed(self, row):
+        """« Masquer » : les deux blocs se masquent, le focus ne se perd pas."""
+        in_dialog = row is self.download_row
+        for r in self.download_rows:
+            r.hide()
+        (self.model_combo if in_dialog else self.summary_btn).setFocus()
+
     def _on_cancel_download(self):
         if self._download is not None:
             for row in self.download_rows:
@@ -1515,7 +1543,7 @@ class MainWindow(QMainWindow):
         self.device_combo.setEnabled(True)
         if ev["status"] == "done":
             for row in self.download_rows:
-                row.finish(f"✓ Modèle {dl['model']} téléchargé", 100)
+                row.finish(f"✓ Modèle {dl['model']} téléchargé", 100, success=True)
             self._announce(f"Modèle {dl['model']} téléchargé, 100 %")
             if not dl["selected"]:
                 self._apply(**{dl["key"]: dl["model"]})   # déclenche le chargement

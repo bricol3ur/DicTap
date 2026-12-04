@@ -134,7 +134,7 @@ class HistorySelectionTests(unittest.TestCase):
         self.assertLess(pos[self.win.stats_reset_btn], pos[d.shortcuts])           # puis Raccourcis
         self.assertEqual(len(chain), len(set(chain)))      # aucun doublon
 
-    def test_download_row_progress_percentage_and_result_stays(self):
+    def test_download_row_progress_percentage_then_success_hides_after_10_s(self):
         self.win._start_download("tiny", "model_cpu")
         self.win._on_download_progress({"model": "tiny", "done_mb": 30, "total_mb": 75})
         for row in self.win.download_rows:
@@ -145,8 +145,32 @@ class HistorySelectionTests(unittest.TestCase):
         for row in self.win.download_rows:
             self.assertEqual(row.pct.text(), "100 %")
             self.assertIn("téléchargé", row.text.text())
-            self.assertFalse(row.isHidden())                 # ne disparaît pas tout seul
             self.assertTrue(row.cancel.isHidden())
+            self.assertTrue(row._hide_timer.isActive())
+            self.assertEqual(row._hide_timer.interval(), 10_000)
+            self.assertTrue(row.dismiss.isHidden())          # le succès n'a pas besoin de bouton
+            row._hide_timer.timeout.emit()                   # les 10 s sont écoulées
+            self.assertTrue(row.isHidden())
+
+    def test_download_cancel_or_error_stays_until_dismissed(self):
+        self.win.show()
+        self.win._start_download("tiny", "model_cpu")
+        self.win._on_download_end({"model": "tiny", "status": "error", "message": "réseau"})
+        row = self.win.download_main_row
+        self.assertFalse(row._hide_timer.isActive())         # pas de disparition automatique
+        self.assertFalse(row.isHidden())
+        self.assertFalse(row.dismiss.isHidden())
+        row.dismiss.click()
+        for r in self.win.download_rows:
+            self.assertTrue(r.isHidden())
+
+    def test_new_download_cancels_pending_auto_hide(self):
+        self.win._start_download("tiny", "model_cpu")
+        self.win._on_download_end({"model": "tiny", "status": "done"})
+        self.win._start_download("base", "model_cpu")
+        for row in self.win.download_rows:
+            self.assertFalse(row._hide_timer.isActive())
+            self.assertFalse(row.isHidden())
 
     def test_download_main_row_is_on_the_main_page(self):
         self.assertTrue(self.win.content.isAncestorOf(self.win.download_main_row))
