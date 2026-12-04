@@ -273,6 +273,64 @@ class SummaryButton(QPushButton):
         self.setText(self.fontMetrics().elidedText(self._full, Qt.ElideRight, avail))
 
 
+class DownloadRow(QWidget):
+    """
+    Suivi d'un téléchargement : texte (« 35 % — 26 sur 75 Mo »), pourcentage en gros à côté
+    de la barre, bouton Annuler. Deux exemplaires (page principale et onglet Réglages) pour
+    que le suivi reste visible même fenêtre Paramètres fermée. Ne disparaît jamais tout seul :
+    à la fin il garde le résultat jusqu'au téléchargement suivant.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.text = QLabel("")
+        self.text.setWordWrap(True)
+        self.bar = QProgressBar()
+        self.bar.setRange(0, 100)
+        self.bar.setTextVisible(False)
+        self.bar.setAccessibleName("Progression du téléchargement du modèle")
+        self.pct = QLabel("0 %")
+        self.pct.setObjectName("statValue")
+        self.pct.setMinimumWidth(64)
+        self.pct.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.pct.setAccessibleName("Pourcentage du téléchargement")
+        bar_row = QHBoxLayout()
+        bar_row.addWidget(self.bar, 1)
+        bar_row.addWidget(self.pct)
+        self.cancel = QPushButton("Annuler le téléchargement")
+        self.cancel.setAccessibleName("Annuler le téléchargement du modèle")
+        btn_row = QHBoxLayout()
+        btn_row.addWidget(self.cancel)
+        btn_row.addStretch(1)
+        layout.addWidget(self.text)
+        layout.addLayout(bar_row)
+        layout.addLayout(btn_row)
+        self.hide()
+
+    def begin(self, name):
+        self.bar.setValue(0)
+        self.pct.setText("0 %")
+        self.text.setText(f"Téléchargement de {name}…")
+        self.cancel.setEnabled(True)
+        self.cancel.show()
+        self.show()
+
+    def progress(self, name, done_mb, total_mb, pct):
+        self.bar.setValue(pct)
+        self.pct.setText(f"{pct} %")
+        self.text.setText(f"Téléchargement de {name} : {done_mb:.0f} sur {total_mb:.0f} Mo")
+
+    def finish(self, text, pct=None):
+        """Garde le résultat à l'écran (jamais de disparition surprise)."""
+        if pct is not None:
+            self.bar.setValue(pct)
+            self.pct.setText(f"{pct} %")
+        self.text.setText(text)
+        self.cancel.hide()
+
+
 # ======================================================================
 #  Égaliseur du micro
 # ======================================================================
@@ -505,6 +563,40 @@ class SettingsDialog(QDialog):
             self._shortcuts_holder = box
         self.shortcuts = table
 
+    @staticmethod
+    def _focusable_in_layout(layout):
+        """Widgets qui prennent le focus, dans l'ordre de lecture (celui de la mise en page)."""
+        found = []
+        for i in range(layout.count()):
+            item = layout.itemAt(i)
+            widget = item.widget()
+            if widget is not None:
+                if widget.focusPolicy() != Qt.NoFocus:
+                    found.append(widget)
+                elif widget.layout() is not None:
+                    found.extend(SettingsDialog._focusable_in_layout(widget.layout()))
+                if widget.focusPolicy() != Qt.NoFocus and widget.layout() is not None:
+                    found.extend(SettingsDialog._focusable_in_layout(widget.layout()))
+            elif item.layout() is not None:
+                found.extend(SettingsDialog._focusable_in_layout(item.layout()))
+        return found
+
+    def update_tab_order(self):
+        """
+        Ordre de tabulation dans le sens de la lecture (WCAG 2.4.3, RGAA 12.8) : barre
+        d'onglets, puis le contenu de l'onglet (Réglages, Statistiques, Raccourcis), puis
+        « Fermer ». Les onglets non affichés sont sautés par Qt.
+        """
+        chain = [self.tabs.tabBar()]
+        for scroll in self.scrolls:
+            page = scroll.widget()
+            if page is not None and page.layout() is not None:
+                chain.extend(self._focusable_in_layout(page.layout()))
+        chain.append(self.close_btn)
+        for a, b in zip(chain, chain[1:]):
+            QWidget.setTabOrder(a, b)
+        return chain
+
     def fit_to(self, screen_avail):
         width = min(720, screen_avail.width() - 40)
         height = int(screen_avail.height() * 0.85)
@@ -596,6 +688,9 @@ class MainWindow(QMainWindow):
         return label
 
     def _build_ui(self):
+        self.download_row = DownloadRow()          # onglet Réglages
+        self.download_main_row = DownloadRow()     # page principale
+        self.download_rows = (self.download_row, self.download_main_row)
         self.scroll = QScrollArea(self)
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QScrollArea.NoFrame)
@@ -669,6 +764,7 @@ class MainWindow(QMainWindow):
         sl.addWidget(self.status_label)
         sl.addWidget(self.summary_btn)
         sl.addWidget(self.hint_label)
+        sl.addWidget(self.download_main_row)
         sl.addWidget(self.notice_label)
         sl.addLayout(level_row)
         sl.addWidget(self.pause_btn)
@@ -788,22 +884,6 @@ class MainWindow(QMainWindow):
         self.model_help = QLabel()
         self.model_help.setWordWrap(True)
         self.model_help.setObjectName("muted")
-        self.download_bar = QProgressBar()
-        self.download_bar.setRange(0, 100)
-        self.download_bar.setAccessibleName("Progression du téléchargement du modèle")
-        self.download_text = QLabel("")
-        self.download_cancel_btn = QPushButton("Annuler le téléchargement")
-        self.download_cancel_btn.setAccessibleName("Annuler le téléchargement du modèle")
-        self.download_row = QWidget()
-        dr = QVBoxLayout(self.download_row)
-        dr.setContentsMargins(0, 0, 0, 0)
-        dr.addWidget(self.download_text)
-        dr.addWidget(self.download_bar)
-        dr_btn = QHBoxLayout()
-        dr_btn.addWidget(self.download_cancel_btn)
-        dr_btn.addStretch(1)
-        dr.addLayout(dr_btn)
-        self.download_row.hide()
         model_box = QVBoxLayout()
         model_box.addWidget(self.model_combo)
         model_box.addWidget(self.model_help)
@@ -967,7 +1047,8 @@ class MainWindow(QMainWindow):
         self.device_combo.activated.connect(self._on_device_activated)
         self.model_combo.activated.connect(self._on_model_activated)       # validation seulement
         self.model_combo.currentIndexChanged.connect(lambda _i: self._update_model_help())
-        self.download_cancel_btn.clicked.connect(self._on_cancel_download)
+        for row in self.download_rows:
+            row.cancel.clicked.connect(self._on_cancel_download)
         self.lang_combo.currentIndexChanged.connect(
             lambda i: self._apply(language=self.lang_combo.itemData(i)))
         self.beep_check.toggled.connect(lambda v: self._apply(beep=v))
@@ -992,8 +1073,10 @@ class MainWindow(QMainWindow):
     def _fit_to_screen(self):
         """Hauteur adaptée au contenu, sans dépasser la zone utile de l'écran."""
         self._reserve_status_space()
-        self.content.adjustSize()
+        self.download_main_row.show()          # place réservée : la ligne de suivi apparaîtra
+        self.content.adjustSize()              # sans redimensionner la fenêtre
         hint = self.content.sizeHint()
+        self.download_main_row.hide()
         screen = self.screen() or QApplication.primaryScreen()
         avail = screen.availableGeometry()
         width = min(max(hint.width() + 30, 520), avail.width() - 40)
@@ -1398,9 +1481,8 @@ class MainWindow(QMainWindow):
     def _start_download(self, name, key, already_selected=False):
         self._download = {"model": name, "key": key, "announced": set(),
                           "selected": already_selected}
-        self.download_bar.setValue(0)
-        self.download_text.setText(f"Téléchargement de {name}…")
-        self.download_row.show()
+        for row in self.download_rows:
+            row.begin(name)
         self.model_combo.setEnabled(False)
         self.device_combo.setEnabled(False)
         self._announce(f"Téléchargement de {name} démarré")
@@ -1411,9 +1493,8 @@ class MainWindow(QMainWindow):
             return
         total = ev["total_mb"] or 0
         pct = int(100 * ev["done_mb"] / total) if total else 0
-        self.download_bar.setValue(pct)
-        self.download_text.setText(f"Téléchargement de {ev['model']} : "
-                                   f"{ev['done_mb']:.0f} / {total:.0f} Mo ({pct} %)")
+        for row in self.download_rows:
+            row.progress(ev["model"], ev["done_mb"], total, pct)
         for step in (25, 50, 75):
             if pct >= step and step not in self._download["announced"]:
                 self._download["announced"].add(step)
@@ -1421,7 +1502,8 @@ class MainWindow(QMainWindow):
 
     def _on_cancel_download(self):
         if self._download is not None:
-            self.download_cancel_btn.setEnabled(False)
+            for row in self.download_rows:
+                row.cancel.setEnabled(False)
             self.engine.cancel_download()
 
     def _on_download_end(self, ev):
@@ -1429,19 +1511,23 @@ class MainWindow(QMainWindow):
         if dl is None or ev["model"] != dl["model"]:
             return
         self._download = None
-        self.download_row.hide()
-        self.download_cancel_btn.setEnabled(True)
         self.model_combo.setEnabled(True)
         self.device_combo.setEnabled(True)
         if ev["status"] == "done":
-            self._announce(f"Modèle {dl['model']} téléchargé")
+            for row in self.download_rows:
+                row.finish(f"✓ Modèle {dl['model']} téléchargé", 100)
+            self._announce(f"Modèle {dl['model']} téléchargé, 100 %")
             if not dl["selected"]:
                 self._apply(**{dl["key"]: dl["model"]})   # déclenche le chargement
         elif ev["status"] == "cancelled":
+            for row in self.download_rows:
+                row.finish(f"Téléchargement de {dl['model']} annulé.")
             self._notice(f"Téléchargement de {dl['model']} annulé.")
         else:
-            self._notice(f"Téléchargement de {dl['model']} impossible : "
-                         f"{ev.get('message') or 'erreur inconnue'}")
+            msg = f"Téléchargement de {dl['model']} impossible : "                   f"{ev.get('message') or 'erreur inconnue'}"
+            for row in self.download_rows:
+                row.finish(msg)
+            self._notice(msg)
         self._sync_model_combo()
 
     # --- Historique
@@ -1530,6 +1616,7 @@ class MainWindow(QMainWindow):
         if tab is not None:
             self.settings_dialog.tabs.setCurrentIndex(tab)
         self.settings_dialog.set_shortcuts(self._hotkey_label)   # nom de touche à jour
+        self.settings_dialog.update_tab_order()
         QTimer.singleShot(0, self.settings_dialog.focus_tabs)
         self.settings_dialog.exec()
         self.settings_btn.setFocus()         # le focus revient au bouton

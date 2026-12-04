@@ -50,6 +50,12 @@ class FakeEngine:
     def copy_text(self, text):
         self.copied = text
 
+    def download_model(self, name):
+        self.downloading = name
+
+    def cancel_download(self):
+        self.downloading = None
+
     def shutdown(self):
         pass
 
@@ -114,6 +120,37 @@ class HistorySelectionTests(unittest.TestCase):
             d.tabs.setCurrentIndex(2)
             self.win.settings_btn.click()                 # le bouton : dernier onglet visité
             self.assertEqual(d.tabs.currentIndex(), 2)
+
+    def test_settings_tab_order_follows_reading_order(self):
+        d = self.win.settings_dialog
+        d.set_shortcuts(self.win._hotkey_label)
+        chain = d.update_tab_order()
+        self.assertIs(chain[0], d.tabs.tabBar())
+        self.assertIs(chain[-1], d.close_btn)              # « Fermer » en dernier
+        self.assertGreater(len(chain), 10)                 # le contenu des onglets est dedans
+        pos = {w: i for i, w in enumerate(chain)}
+        self.assertLess(pos[self.win.mic_combo], pos[self.win.lang_combo])    # sens de lecture
+        self.assertLess(pos[self.win.lang_combo], pos[self.win.stats_reset_btn])   # Réglages avant Statistiques
+        self.assertLess(pos[self.win.stats_reset_btn], pos[d.shortcuts])           # puis Raccourcis
+        self.assertEqual(len(chain), len(set(chain)))      # aucun doublon
+
+    def test_download_row_progress_percentage_and_result_stays(self):
+        self.win._start_download("tiny", "model_cpu")
+        self.win._on_download_progress({"model": "tiny", "done_mb": 30, "total_mb": 75})
+        for row in self.win.download_rows:
+            self.assertEqual(row.pct.text(), "40 %")
+            self.assertEqual(row.bar.value(), 40)
+            self.assertIn("30 sur 75 Mo", row.text.text())
+        self.win._on_download_end({"model": "tiny", "status": "done"})
+        for row in self.win.download_rows:
+            self.assertEqual(row.pct.text(), "100 %")
+            self.assertIn("téléchargé", row.text.text())
+            self.assertFalse(row.isHidden())                 # ne disparaît pas tout seul
+            self.assertTrue(row.cancel.isHidden())
+
+    def test_download_main_row_is_on_the_main_page(self):
+        self.assertTrue(self.win.content.isAncestorOf(self.win.download_main_row))
+        self.assertFalse(self.win.content.isAncestorOf(self.win.download_row))
 
     def test_summary_line_never_widens_the_page(self):
         self.win._apply(mic_name="Un micro au nom vraiment très très long " * 4)
