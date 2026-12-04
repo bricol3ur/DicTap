@@ -15,3 +15,6 @@ build/
 
 # Réglages personnels de Claude Code (autorisations locales)
 .claude/settings.local.json
+
+# Document de travail interne (non publie)
+CONTEXTE_CLAUDE.md
