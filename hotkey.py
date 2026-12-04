@@ -240,6 +240,46 @@ def classify_key(msg, scan_code, vk, flags, hotkey_scan, suppress):
     return None, False
 
 
+CAPS_LOCK_SCAN_CODE = 58
+VK_SHIFT, VK_CAPITAL = 0x10, 0x14
+_caps_checked = False
+
+
+def _physical_shift_down():
+    """Maj enfoncée en ce moment (état physique, lu au moment de l'événement)."""
+    import ctypes
+    return bool(ctypes.windll.user32.GetAsyncKeyState(VK_SHIFT) & 0x8000)
+
+
+def _caps_lock_on():
+    import ctypes
+    return bool(ctypes.windll.user32.GetKeyState(VK_CAPITAL) & 1)
+
+
+def _toggle_caps_lock():
+    import ctypes
+    user32 = ctypes.windll.user32
+    user32.keybd_event(VK_CAPITAL, CAPS_LOCK_SCAN_CODE, 0, 0)
+    user32.keybd_event(VK_CAPITAL, CAPS_LOCK_SCAN_CODE, 0x0002, 0)     # KEYEVENTF_KEYUP
+
+
+def reset_caps_lock_once(scan_code, is_on=_caps_lock_on, toggle=_toggle_caps_lock):
+    """
+    Au premier démarrage du processus, si la touche de dictée est Verr Maj et que la
+    majuscule est verrouillée, la déverrouille. DicTap neutralise cette touche : sans
+    cela, une LED restée allumée ne pourrait plus s'éteindre tant qu'il tourne.
+    À appeler AVANT l'installation du hook. Retourne True si elle a été éteinte.
+    """
+    global _caps_checked
+    if _caps_checked:
+        return False
+    _caps_checked = True
+    if int(scan_code) == CAPS_LOCK_SCAN_CODE and is_on():
+        toggle()
+        return True
+    return False
+
+
 class HotkeyListener:
     """
     Installe le hook clavier et fait tourner l'automate dans un thread dédié.
@@ -258,9 +298,21 @@ class HotkeyListener:
         self._hook = None
         self._thread = None
         self._running = False
+        self._shift_down = _physical_shift_down
+        self._bypass = False        # appui de la touche avec Maj : laissé à Windows
 
     # ---------- Hook (thread système : uniquement mettre en file) ----------
     def _on_key_event(self, msg, scan_code, vk, flags):
+        # Maj + touche de dictée = fonction normale de la touche (ex. verrouiller les
+        # majuscules) : ni dictée, ni blocage. L'appui et son relâchement vont ensemble.
+        if (scan_code or -vk) == self.scan_code and vk != VK_PACKET:
+            if msg in (WM_KEYDOWN, WM_SYSKEYDOWN):
+                self._bypass = self._shift_down()
+                if self._bypass:
+                    return False
+            elif msg in (WM_KEYUP, WM_SYSKEYUP) and self._bypass:
+                self._bypass = False
+                return False
         event, block = classify_key(msg, scan_code, vk, flags, self.scan_code, self.suppress)
         if event is not None:
             self._events.put((event[0], event[1], time.monotonic()))
@@ -271,6 +323,8 @@ class HotkeyListener:
         if self._running:
             return
         from winhook import KeyboardHook
+        if reset_caps_lock_once(self.scan_code):
+            log.info("Verr Maj était verrouillée : déverrouillée (DicTap neutralise cette touche).")
         self._running = True
         self._thread = threading.Thread(target=self._loop, name="hotkey-fsm", daemon=True)
         self._thread.start()

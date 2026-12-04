@@ -12,6 +12,7 @@ reste en mémoire et n'est jamais écrit sur le disque.
 | **Maintenir** la touche (≥ 0,20 s) | Enregistre tant que la touche est enfoncée, transcrit au relâchement |
 | **Double appui** (deux appuis courts en < 0,35 s) | Mode **mains libres** : enregistre sans tenir la touche |
 | Un appui pendant le mains libres | Arrête et transcrit |
+| **Maj + la touche** | Fonction normale de la touche (avec Verr Maj : verrouille les majuscules), aucune dictée |
 | **Échap** pendant un enregistrement | Annule (rien n'est collé) |
 | Appui court isolé, ou autre touche pendant l'armement | Ignoré (appui accidentel) |
 | Touche pendant le chargement d'un modèle | Ignorée, avec un message |

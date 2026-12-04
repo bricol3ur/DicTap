@@ -406,6 +406,7 @@ def shortcut_rows(hotkey_label):
     return [
         (f"{hotkey_label} maintenue", "Dicter : parle, puis relâche pour transcrire"),
         (f"{hotkey_label} deux fois", "Dicter mains libres : parle, puis un appui pour terminer"),
+        (f"Maj + {hotkey_label}", "Fonction normale de la touche (ex. verrouiller les majuscules)"),
         ("Échap", "Annuler l'enregistrement en cours (rien n'est collé)"),
         ("Alt+P", "Mettre en pause ou reprendre la dictée"),
         ("Ctrl+virgule", "Ouvrir les paramètres"),

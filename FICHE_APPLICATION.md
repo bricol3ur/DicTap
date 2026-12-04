@@ -25,6 +25,7 @@ ni l'audio ni le texte ne quittent la machine.
 | **Maintenir** la touche (≥ 0,20 s) | Enregistre tant qu'elle est enfoncée, transcrit au relâchement |
 | **Double appui** (< 0,35 s) | Mode **mains libres** : parle sans tenir la touche |
 | Un appui pendant le mains libres | Termine et transcrit |
+| **Maj + la touche** | Fonction normale de la touche (avec Verr Maj : verrouille les majuscules), aucune dictée |
 | **Échap** pendant un enregistrement | Annule, rien n'est collé |
 | **Alt+P** | Pause / reprise (la touche retrouve sa fonction normale en pause) |
 | **Ctrl+virgule** | Ouvre les Paramètres |
@@ -32,6 +33,7 @@ ni l'audio ni le texte ne quittent la machine.
 - Durée maximale d'un enregistrement : 10 minutes (réglable), en maintien comme en mains libres.
 - Touche configurable (utile si une autre application, par exemple Wispr Flow, utilise déjà Verr Maj).
 - Un appui accidentel trop court est ignoré.
+- Si la touche de dictée est Verr Maj et qu'elle est allumée au lancement, DicTap la déverrouille (il neutralise cette touche).
 
 ### Transcription locale
 

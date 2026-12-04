@@ -306,6 +306,7 @@ class TestListenerThread(unittest.TestCase):
         self.assertEqual(self.actions, [Action.START_PTT])
 
     def test_hook_callback_suppresses_and_only_enqueues(self):
+        self.listener._shift_down = lambda: False
         t0 = time.perf_counter()
         result = self.listener._on_key_event(WM_KEYDOWN, 58, 0x14, 0)
         elapsed = time.perf_counter() - t0
@@ -314,6 +315,54 @@ class TestListenerThread(unittest.TestCase):
 
 
 WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP = 0x0100, 0x0101, 0x0104, 0x0105
+
+
+class TestShiftBypassAndCapsReset(unittest.TestCase):
+    """Maj + Verr Maj = fonction normale ; LED éteinte au premier démarrage."""
+
+    def setUp(self):
+        from hotkey import HotkeyListener, HotkeyFSM
+        self.listener = HotkeyListener(58, True, HotkeyFSM(), lambda a, t: None)
+        self.shift = False
+        self.listener._shift_down = lambda: self.shift
+
+    def test_plain_press_is_blocked_and_queued(self):
+        self.assertTrue(self.listener._on_key_event(WM_KEYDOWN, 58, 0x14, 0))
+        self.assertTrue(self.listener._on_key_event(WM_KEYUP, 58, 0x14, 0x80))
+        self.assertEqual(self.listener._events.qsize(), 2)
+
+    def test_shift_press_passes_to_windows_and_is_not_a_dictation(self):
+        self.shift = True
+        self.assertFalse(self.listener._on_key_event(WM_KEYDOWN, 58, 0x14, 0))
+        self.assertFalse(self.listener._on_key_event(WM_KEYUP, 58, 0x14, 0x80))
+        self.assertEqual(self.listener._events.qsize(), 0)
+
+    def test_up_follows_down_even_if_shift_released_first(self):
+        self.shift = True
+        self.listener._on_key_event(WM_KEYDOWN, 58, 0x14, 0)
+        self.shift = False                                   # Maj relâchée avant Verr Maj
+        self.assertFalse(self.listener._on_key_event(WM_KEYUP, 58, 0x14, 0x80))
+        self.assertEqual(self.listener._events.qsize(), 0)
+        self.assertTrue(self.listener._on_key_event(WM_KEYDOWN, 58, 0x14, 0))   # normal ensuite
+
+    def test_other_keys_unaffected_by_shift(self):
+        self.shift = True
+        self.assertFalse(self.listener._on_key_event(WM_KEYDOWN, 30, 0x41, 0))
+        self.assertEqual(self.listener._events.qsize(), 1)   # compté comme « autre touche »
+
+    def test_caps_lock_reset_once_only_for_caps_hotkey(self):
+        import hotkey
+        calls = []
+        hotkey._caps_checked = False
+        self.assertTrue(hotkey.reset_caps_lock_once(58, lambda: True, lambda: calls.append(1)))
+        self.assertEqual(calls, [1])
+        self.assertFalse(hotkey.reset_caps_lock_once(58, lambda: True, lambda: calls.append(2)))
+        hotkey._caps_checked = False
+        self.assertFalse(hotkey.reset_caps_lock_once(70, lambda: True, lambda: calls.append(3)))
+        hotkey._caps_checked = False
+        self.assertFalse(hotkey.reset_caps_lock_once(58, lambda: False, lambda: calls.append(4)))
+        self.assertEqual(calls, [1])
+        hotkey._caps_checked = True
 
 
 class TestClassifyKey(unittest.TestCase):
