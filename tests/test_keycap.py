@@ -48,13 +48,28 @@ class KeyCapDrawingTests(unittest.TestCase):
         self.assertIn('alt="A&quot;B&lt;"', tag)                       # texte alternatif échappé
 
     def test_key_is_bigger_than_inline_outline_and_grows_with_name(self):
-        self.assertGreater(keycap.key_size(self.font, "Verr Maj").height(),
+        self.assertGreater(keycap.KeycapWidget("Verr Maj").sizeHint().height(),
                            keycap.inline_size(self.font, "Verr Maj").height())
-        self.assertGreater(keycap.key_size(self.font, "Ctrl droite").width(),
-                           keycap.key_size(self.font, "F").width())
+        self.assertGreater(keycap.KeycapWidget("Ctrl droite").sizeHint().width(),
+                           keycap.KeycapWidget("F").sizeHint().width())
+
+    def test_very_long_key_name_stays_a_reasonable_width(self):
+        wide = keycap.KeycapWidget("Une touche au nom absurdement long " * 3).sizeHint().width()
+        self.assertLess(wide, keycap.MAX_TEXT_PX + 80)
+
+    def test_led_lights_up_when_pressed(self):
+        key = keycap.KeycapWidget("Verr Maj")
+        key.show()
+        APP.processEvents()
+        centre = lambda img: img.pixelColor(18, key.height() // 2 - 4 + 4).lightness()
+        off = centre(key.grab().toImage())
+        key.set_pressed(True, animate=False)
+        APP.processEvents()
+        self.assertGreater(centre(key.grab().toImage()), off + 100)   # LED blanche allumée
+        key.close()
 
     def test_pressed_key_looks_different_from_released_key(self):
-        key = keycap.KeyCapWidget("Verr Maj")
+        key = keycap.KeycapWidget("Verr Maj")
         key.show()
         APP.processEvents()
         released = key.grab().toImage()
@@ -66,12 +81,12 @@ class KeyCapDrawingTests(unittest.TestCase):
         key.close()
 
     def test_widget_never_takes_focus(self):
-        self.assertEqual(keycap.KeyCapWidget("Verr Maj").focusPolicy(), Qt.NoFocus)
+        self.assertEqual(keycap.KeycapWidget("Verr Maj").focusPolicy(), Qt.NoFocus)
 
 
 class KeyCapAnimationTests(unittest.TestCase):
     def setUp(self):
-        self.key = keycap.KeyCapWidget("Verr Maj")
+        self.key = keycap.KeycapWidget("Verr Maj")
         self.key.show()
         APP.processEvents()
         patch = mock.patch.object(keycap, "reduce_motion", return_value=False)
@@ -87,7 +102,7 @@ class KeyCapAnimationTests(unittest.TestCase):
         self.assertEqual(self.key.progress(), 1.0)
         self.key.set_pressed(False)
         self.assertEqual(self.key._anim.state(), self.key._anim.State.Running)
-        self.assertLess(self.key._anim.duration(), 250)                          # brève
+        self.assertLessEqual(self.key._anim.duration(), 100)                          # brève
         self.key.skip_animation()
         self.assertEqual(self.key.progress(), 0.0)
 
@@ -103,7 +118,7 @@ class KeyCapAnimationTests(unittest.TestCase):
 
     def test_set_text_resizes_key(self):
         before = self.key.width()
-        self.key.set_text("Ctrl droite")
+        self.key.set_key_name("Ctrl droite")
         self.assertGreater(self.key.width(), before)
 
 
@@ -198,29 +213,84 @@ if __name__ == "__main__":
 
 
 class TipsTests(_WindowCase):
-    """Bloc « Trucs et astuces »."""
+    """Bloc « Trucs et astuces » : une astuce à la fois, diaporama accessible."""
 
-    def test_tips_group_is_named_and_green_bold_in_stylesheet(self):
-        box = self.win.tips_label.parentWidget()
-        self.assertEqual(box.title(), "Trucs et astuces")
-        self.assertEqual(box.objectName(), "tips")
+    def setUp(self):
+        super().setUp()
+        self.win.show()
+        APP.processEvents()
+        self.win._tip_index = 0
+        self.win._show_tip()
+
+    def test_group_is_named_and_green_bold_in_stylesheet(self):
+        self.assertEqual(self.win.tips_box.title(), "Trucs et astuces")
         self.assertIn(f"QGroupBox#tips::title {{ color: {interface.GREEN}; font-weight: 700; }}",
                       interface.QSS)
 
-    def test_tips_cover_translation_accessibility_and_use_current_key(self):
-        text = self.win.tips_label.accessibleName()
-        self.assertIn("Traduction express", text)
-        self.assertIn("sans garantie", text)
-        self.assertIn("NVDA", text)
-        self.assertIn(f"Double appui sur {self.label}", text)
-        self.assertNotIn("{key}", text)
+    def test_one_tip_at_a_time_with_counter(self):
+        self.assertEqual(self.win.tip_label.text(), self.win.TIPS[0].replace("{key}", self.label))
+        self.assertEqual(self.win.tip_counter.text(), f"Astuce 1 sur {len(self.win.TIPS)}")
+        self.assertNotIn("{key}", self.win.tip_label.text())
+
+    def test_next_and_previous_wrap_around_and_are_announced(self):
+        n = len(self.win.TIPS)
+        with mock.patch.object(self.win, "_announce") as announce:
+            self.win.tip_prev.click()
+            self.assertEqual(self.win.tip_counter.text(), f"Astuce {n} sur {n}")
+            announce.assert_called_with(self.win.tip_label.text())
+            self.win.tip_next.click()
+            self.assertEqual(self.win.tip_counter.text(), f"Astuce 1 sur {n}")
+
+    def test_automatic_rotation_is_silent(self):
+        with mock.patch.object(self.win, "_announce") as announce:
+            self.win._tips_tick()
+        self.assertEqual(self.win.tip_counter.text(), f"Astuce 2 sur {len(self.win.TIPS)}")
+        announce.assert_not_called()                  # jamais d'annonce non sollicitée
+
+    def test_pause_stops_rotation_and_can_resume(self):
+        with mock.patch.object(self.win, "_announce") as announce:
+            self.win.tip_play.click()
+            announce.assert_called_with("Défilement des astuces en pause")
+        self.assertFalse(self.win._tips_timer.isActive())
+        self.assertEqual(self.win.tip_play.text(), "Reprendre")
+        self.assertIn("Reprendre", self.win.tip_play.accessibleName())
+        self.win._tips_tick()
+        self.assertEqual(self.win.tip_counter.text(), f"Astuce 1 sur {len(self.win.TIPS)}")
+        self.win.tip_play.click()
+        self.assertTrue(self.win._tips_timer.isActive())
+        self.assertEqual(self.win.tip_play.text(), "Pause")
+        self.assertIn("Mettre en pause", self.win.tip_play.accessibleName())
+
+    def test_rotation_waits_while_user_is_reading(self):
+        with mock.patch.object(self.win.tips_box, "underMouse", return_value=True):
+            self.win._tips_tick()
+        self.assertEqual(self.win._tip_index, 0)
+        self.win.tip_next.setFocus()
+        APP.processEvents()
+        if self.win.tip_next.hasFocus():
+            self.win._tips_tick()
+            self.assertEqual(self.win._tip_index, 0)
+
+    def test_rotation_interval_gives_time_to_read(self):
+        self.assertGreaterEqual(self.win.TIP_INTERVAL_MS, 8000)
+        self.assertEqual(self.win._tips_timer.interval(), self.win.TIP_INTERVAL_MS)
 
     def test_tips_follow_key_change(self):
         self.event("hotkey", scan_code=100, label="F24")
-        text = self.win.tips_label.accessibleName()
-        self.assertIn("Double appui sur F24", text)
-        self.assertNotIn(self.label, text)
+        self.assertEqual(self.win.tip_label.text(), self.win.TIPS[0].replace("{key}", "F24"))
 
-    def test_tips_label_has_no_focus_and_is_static(self):
-        self.assertEqual(self.win.tips_label.focusPolicy(), Qt.NoFocus)
-        self.assertNotIn("<img", self.win.tips_label.text())
+    def test_translation_and_accessibility_tips_exist_with_caveats(self):
+        text = " ".join(self.win.TIPS)
+        self.assertIn("Traduction express", text)
+        self.assertIn("sans garantie", text)
+        self.assertIn("NVDA", text)
+
+    def test_controls_are_buttons_with_names_and_text_has_no_focus(self):
+        self.assertEqual(self.win.tip_label.focusPolicy(), Qt.NoFocus)
+        for btn in (self.win.tip_prev, self.win.tip_play, self.win.tip_next):
+            self.assertTrue(btn.accessibleName())
+            self.assertNotEqual(btn.focusPolicy(), Qt.NoFocus)
+
+    def test_tip_space_is_reserved_so_window_does_not_jump(self):
+        self.assertGreaterEqual(self.win.tip_label.minimumHeight(),
+                                self.win.tip_label.fontMetrics().lineSpacing() * 2)
