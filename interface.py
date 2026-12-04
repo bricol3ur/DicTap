@@ -613,7 +613,7 @@ class MainWindow(QMainWindow):
 
         # --- En-tête
         title = self._make_logo_label()
-        subtitle = QLabel("Dictée locale par Whisper · rien ne quitte ton PC")
+        subtitle = QLabel("Dictée locale · rien ne quitte ton PC")
         subtitle.setObjectName("muted")
         subtitle.setWordWrap(True)     # sinon sa largeur minimale force un défilement horizontal
         head_row = QHBoxLayout()
@@ -1555,6 +1555,18 @@ class MainWindow(QMainWindow):
 # ======================================================================
 #  Démarrage
 # ======================================================================
+def _set_app_user_model_id():
+    """
+    Identité propre à DicTap pour la barre des tâches. Sans elle, Windows regroupe la
+    fenêtre sous « pythonw.exe » et affiche l'icône de Python au lieu du logo.
+    """
+    try:
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("DicTap.Dictee")
+    except Exception:
+        log.debug("AppUserModelID impossible", exc_info=True)
+
+
 def _dark_palette():
     p = QPalette()
     p.setColor(QPalette.Window, QColor(BG))
@@ -1577,8 +1589,13 @@ def _dark_palette():
 def build_app(argv=None):
     """Crée l'application Qt et la fenêtre (sans démarrer le moteur)."""
     log_path = setup_logging()
+    _set_app_user_model_id()
     app = QApplication.instance() or QApplication(argv or sys.argv)
     app.setStyle("Fusion")
+    try:
+        app.setWindowIcon(QIcon(resource_path("assets/dictap.ico")))
+    except Exception:
+        log.debug("Icône introuvable", exc_info=True)
     app.setPalette(_dark_palette())
     app.setFont(QFont("Segoe UI", 11))
     app.setStyleSheet(QSS)
