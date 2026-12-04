@@ -52,7 +52,7 @@ echo.
 echo Copie des textes de licence...
 xcopy /e /i /y "licenses" "dist\DicTap\licenses" >nul
 if errorlevel 1 goto :echec
-copy /y "packagingCreer un raccourci sur le Bureau.bat" "dist\DicTap\" >nul
+copy /y "packaging\Creer un raccourci sur le Bureau.bat" "dist\DicTap\" >nul
 if errorlevel 1 goto :echec
 
 echo.
