@@ -220,23 +220,24 @@ class ReadOnlyTable(QTableWidget):
     """Tableau accessible : flèches pour parcourir, Tab pour en sortir."""
 
     copy_requested = Signal()
-    visible_rows = None              # nombre de lignes à toujours montrer (sinon taille de Qt)
+    preferred_rows = None            # lignes montrées au repos (sinon taille de Qt)
+    min_rows = None                  # lignes toujours montrées, même quand la place manque
 
-    def _rows_height(self):
+    def _rows_height(self, rows):
         return (self.horizontalHeader().sizeHint().height()
-                + self.visible_rows * self.verticalHeader().defaultSectionSize()
+                + rows * self.verticalHeader().defaultSectionSize()
                 + 2 * self.frameWidth() + 2)
 
     def sizeHint(self):
         hint = super().sizeHint()
-        if self.visible_rows:
-            hint.setHeight(self._rows_height())
+        if self.preferred_rows:
+            hint.setHeight(self._rows_height(self.preferred_rows))
         return hint
 
     def minimumSizeHint(self):
         hint = super().minimumSizeHint()
-        if self.visible_rows:
-            hint.setHeight(self._rows_height())
+        if self.min_rows:
+            hint.setHeight(self._rows_height(self.min_rows))
         return hint
 
     def __init__(self, headers, parent=None, stretch_col=None):
@@ -307,6 +308,7 @@ class DownloadRow(QWidget):
     """
 
     dismissed = Signal(object)         # émis par « Masquer » : la fenêtre rend le focus
+    visibility_changed = Signal(bool)  # affichée / masquée : la fenêtre ajuste la liste des dictées
     SUCCESS_VISIBLE_MS = 10_000
 
     def __init__(self, parent=None):
@@ -345,6 +347,14 @@ class DownloadRow(QWidget):
         layout.addLayout(bar_row)
         layout.addLayout(btn_row)
         self.hide()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.visibility_changed.emit(True)
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self.visibility_changed.emit(False)
 
     def begin(self, name):
         self._hide_timer.stop()
@@ -784,6 +794,7 @@ class MainWindow(QMainWindow):
     def _build_ui(self):
         self.download_row = DownloadRow()          # onglet Réglages
         self.download_main_row = DownloadRow()     # page principale
+        self.download_main_row.visibility_changed.connect(self._on_download_row_visibility)
         self.download_rows = (self.download_row, self.download_main_row)
         self.scroll = QScrollArea(self)
         self.scroll.setWidgetResizable(True)
@@ -875,7 +886,8 @@ class MainWindow(QMainWindow):
         hist_box = QGroupBox("Dernières dictées")
         hl = QVBoxLayout(hist_box)
         self.history = ReadOnlyTable(["Heure", "Texte"], stretch_col=1)
-        self.history.visible_rows = 4        # au moins les 4 dernières dictées
+        self.history.preferred_rows = self.HISTORY_ROWS   # défilement au-delà
+        self.history.min_rows = 2            # pendant un téléchargement, la liste cède de la place
         self.history.setAccessibleName("Historique des dictées")
         self.history.setAccessibleDescription(
             "Flèches pour parcourir, Entrée ou Ctrl+C pour copier la dictée sélectionnée.")
@@ -1169,6 +1181,14 @@ class MainWindow(QMainWindow):
         self.logs_btn.clicked.connect(self._open_logs)
         self.stats_reset_btn.clicked.connect(self._on_stats_reset)
 
+    def _on_download_row_visibility(self, shown):
+        """Le suivi de téléchargement prend sa place aux dépens de la liste des dictées (qui
+        garde 2 lignes et défile) : la fenêtre ne grandit pas et ne défile pas."""
+        self.history.preferred_rows = self.history.min_rows if shown else self.HISTORY_ROWS
+        self.history.updateGeometry()
+
+    HISTORY_ROWS = 5                  # dictées visibles au repos
+
     def _reserve_status_space(self):
         """
         Réserve la place des textes qui changent (statut, consigne) pour le pire cas, afin
@@ -1183,10 +1203,14 @@ class MainWindow(QMainWindow):
     def _fit_to_screen(self):
         """Hauteur adaptée au contenu, sans dépasser la zone utile de l'écran."""
         self._reserve_status_space()
-        self.download_main_row.show()          # place réservée : la ligne de suivi apparaîtra
-        self.content.adjustSize()              # sans redimensionner la fenêtre
+        self.download_main_row.hide()          # au repos : la liste des dictées cédera de la place
+        self.content.adjustSize()              # à la ligne de suivi quand elle apparaîtra
         hint = self.content.sizeHint()
+        self.download_main_row.show()          # pire cas : suivi affiché, liste réduite au minimum
+        self.content.adjustSize()
+        worst = self.content.sizeHint().height()
         self.download_main_row.hide()
+        hint.setHeight(max(hint.height(), worst))      # jamais de défilement pendant un téléchargement
         screen = self.screen() or QApplication.primaryScreen()
         avail = screen.availableGeometry()
         width = min(max(hint.width() + 30, 520), avail.width() - 40)

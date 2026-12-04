@@ -261,11 +261,23 @@ class TipsTests(_WindowCase):
 
 
 class HistoryHeightTests(_WindowCase):
-    def test_history_always_shows_at_least_four_rows(self):
+    def test_history_shows_five_rows_at_rest_and_can_shrink_to_two(self):
         h = self.win.history
-        needed = h.horizontalHeader().sizeHint().height() + 4 * h.verticalHeader().defaultSectionSize()
-        self.assertGreaterEqual(h.sizeHint().height(), needed)
-        self.assertGreaterEqual(h.minimumSizeHint().height(), needed)
+        rows = lambda n: h.horizontalHeader().sizeHint().height() + n * h.verticalHeader().defaultSectionSize()
+        self.assertGreaterEqual(h.sizeHint().height(), rows(5))
+        self.assertLess(h.sizeHint().height(), rows(6))
+        self.assertGreaterEqual(h.minimumSizeHint().height(), rows(2))
+        self.assertLess(h.minimumSizeHint().height(), rows(3))
+
+    def test_window_height_leaves_no_idle_space_below_history(self):
+        self.win._fit_to_screen()
+        self.win.show()
+        APP.processEvents()
+        h = self.win.history
+        shown = h.viewport().height() // h.verticalHeader().defaultSectionSize()
+        screen_ok = self.win.height() < (self.win.screen() or interface.QApplication.primaryScreen()).availableGeometry().height() - 48
+        if screen_ok:                         # écran assez grand pour ne pas être borné
+            self.assertIn(shown, (5, 6))
 
     def test_keycap_is_left_of_status(self):
         self.win.resize(660, 900)
