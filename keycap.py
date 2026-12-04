@@ -1,19 +1,20 @@
 """
 keycap.py - touche de clavier dessinée (aide visuelle, jamais la seule information).
 
-Deux usages, un seul dessin :
-  - `keycap_img_html` : une petite touche immobile, glissée dans une phrase
-    (« Maintiens [ Verr Maj ] pour parler ») ;
-  - `KeyCapWidget` : une touche qui s'enfonce quand on dicte et se relâche avec une courte
-    animation, à droite du statut.
+Deux dessins, un seul module :
+  - `keycap_img_html` : un simple contour arrondi autour du nom de la touche, glissé dans une
+    phrase (« Maintiens [ Verr Maj ] pour parler »). Plat, un seul trait ;
+  - `KeyCapWidget` : une vraie touche de clavier vue du dessus (base sombre, dessus en dégradé,
+    reflet, ombre douce, légende centrée), à droite du statut. Elle s'enfonce et rougeoie
+    pendant qu'on dicte, puis remonte avec un petit rebond.
 
 Accessibilité :
   - le nom de la touche est toujours aussi donné en texte (nom accessible de la ligne
     d'aide, interface.py) : le dessin ne porte aucune information qui n'existe ailleurs ;
-  - le texte de la touche est tracé avec la police et la taille courantes de l'application
-    (il suit le zoom et la mise à l'échelle de Windows), contrastes >= 4,5:1 ;
+  - la légende est tracée avec la police et la taille courantes de l'application (elle suit
+    le zoom et la mise à l'échelle de Windows), contraste >= 4,5:1 ;
   - le widget n'a jamais le focus ;
-  - animation brève (moins de 0,2 s), supprimée si Windows a désactivé les animations
+  - animation brève (moins de 0,25 s), supprimée si Windows a désactivé les animations
     (Paramètres > Accessibilité > Effets visuels) : le changement est alors instantané.
 """
 
@@ -24,12 +25,12 @@ import math
 
 from PySide6.QtCore import (QBuffer, QEasingCurve, QIODevice, QRectF, QSize, Qt,
                             QVariantAnimation)
-from PySide6.QtGui import QColor, QFontMetricsF, QPainter, QPen, QPixmap
+from PySide6.QtGui import (QBrush, QColor, QFontMetricsF, QLinearGradient, QPainter, QPen,
+                           QPixmap)
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
 # Mêmes valeurs que la palette de interface.py (contrastes vérifiés là-bas).
 FACE = "#3A3A3A"
-BODY = "#161616"
 BORDER = "#8C8C8C"
 TEXT = "#F0F0F0"
 ACCENT = "#FF8080"          # touche enfoncée (même rouge que le statut « Écoute »)
@@ -37,7 +38,7 @@ ACCENT = "#FF8080"          # touche enfoncée (même rouge que le statut « Éc
 MAX_TEXT_PX = 150           # au-delà, le nom est abrégé avec « … » (dans le dessin seulement)
 MAX_INLINE_CHARS = 14       # nom plus long : la phrase reste en texte, sans dessin
 PRESS_MS = 80
-RELEASE_MS = 170
+RELEASE_MS = 200
 
 
 def reduce_motion():
@@ -64,50 +65,49 @@ def _bold(font):
     return f
 
 
-def geometry(font, text):
-    """(texte affiché, largeur de la face, hauteur de la face, épaisseur du relief) en px logiques."""
+def _vgrad(top, bottom, y0, y1):
+    g = QLinearGradient(0, y0, 0, y1)
+    g.setColorAt(0.0, QColor(top))
+    g.setColorAt(1.0, QColor(bottom))
+    return QBrush(g)
+
+
+# ======================================================================
+#  1. Dans la phrase : un contour, rien d'autre
+# ======================================================================
+def inline_geometry(font, text):
+    """(texte affiché, largeur, hauteur) en px logiques."""
     fm = QFontMetricsF(_bold(font))
     shown = fm.elidedText(text, Qt.ElideRight, MAX_TEXT_PX)
-    face_h = fm.height() + 6.0
-    depth = max(2.0, round(face_h * 0.14))
-    face_w = max(face_h * 1.15, fm.horizontalAdvance(shown) + face_h * 0.9)
-    return shown, face_w, face_h, depth
+    h = fm.height() + 4.0
+    w = max(h * 1.1, fm.horizontalAdvance(shown) + h * 0.8)
+    return shown, w, h
 
 
-def total_size(font, text):
-    _shown, w, h, depth = geometry(font, text)
-    return QSize(math.ceil(w + 3), math.ceil(h + depth + 3))
+def inline_size(font, text):
+    _shown, w, h = inline_geometry(font, text)
+    return QSize(math.ceil(w + 3), math.ceil(h + 3))
 
 
-def paint_keycap(painter, font, text, t=0.0, accent=ACCENT):
-    """Dessine la touche dans un repère (0, 0) ; t = 0 relâchée (en relief), 1 enfoncée."""
-    shown, w, h, depth = geometry(font, text)
-    m = 1.5                                         # marge pour le trait
-    offset = depth * t
-    radius = h * 0.28
+def paint_inline(painter, font, text):
+    shown, w, h = inline_geometry(font, text)
     painter.setRenderHint(QPainter.Antialiasing, True)
-    border = _mix(BORDER, accent, t)
-    pen = QPen(border, 1.5)
-    # corps de la touche (visible sous la face quand elle est relevée)
-    painter.setPen(pen)
-    painter.setBrush(QColor(BODY))
-    painter.drawRoundedRect(QRectF(m, m + depth, w, h), radius, radius)
-    # face
-    painter.setBrush(_mix(FACE, accent, 0.25 * t))
-    face = QRectF(m, m + offset, w, h)
-    painter.drawRoundedRect(face, radius, radius)
+    painter.setPen(QPen(QColor(BORDER), 1.5))
+    painter.setBrush(QColor(FACE))
+    rect = QRectF(1.5, 1.5, w, h)
+    painter.drawRoundedRect(rect, h * 0.28, h * 0.28)
     painter.setPen(QColor(TEXT))
     painter.setFont(_bold(font))
-    painter.drawText(face, Qt.AlignCenter, shown)
+    painter.drawText(rect, Qt.AlignCenter, shown)
 
 
-def keycap_pixmap(font, text, dpr=1.0, t=0.0):
-    size = total_size(font, text)
+def keycap_pixmap(font, text, dpr=1.0):
+    size = inline_size(font, text)
     pm = QPixmap(math.ceil(size.width() * dpr), math.ceil(size.height() * dpr))
     pm.setDevicePixelRatio(dpr)
     pm.fill(Qt.transparent)
     p = QPainter(pm)
-    paint_keycap(p, font, text, t)
+    paint_inline(p, font, text)
     p.end()
     return pm, size
 
@@ -122,6 +122,86 @@ def keycap_img_html(font, text, dpr=1.0):
     return (f'<img src="data:image/png;base64,{data}" width="{size.width()}" '
             f'height="{size.height()}" style="vertical-align: middle;" '
             f'alt="{html.escape(text, quote=True)}">')
+
+
+# ======================================================================
+#  2. À droite du statut : une vraie touche de clavier
+# ======================================================================
+MARGIN = 5.0                # place pour l'ombre et la lueur
+
+
+def key_geometry(font, text):
+    """(légende, largeur, hauteur, unité) de la touche, en px logiques (hors marge)."""
+    fm = QFontMetricsF(_bold(font))
+    shown = fm.elidedText(text, Qt.ElideRight, MAX_TEXT_PX)
+    u = fm.height()
+    h = round(u * 2.3)
+    w = max(h * 1.3, fm.horizontalAdvance(shown) + u * 2.0)
+    return shown, w, h, u
+
+
+def key_size(font, text):
+    _shown, w, h, _u = key_geometry(font, text)
+    return QSize(math.ceil(w + 2 * MARGIN), math.ceil(h + 2 * MARGIN + 2))
+
+
+def paint_key(painter, font, text, t=0.0, accent=ACCENT):
+    """Touche vue du dessus ; t = 0 relâchée, 1 enfoncée (peut dépasser un peu : rebond)."""
+    shown, w, h, u = key_geometry(font, text)
+    p = painter
+    p.setRenderHint(QPainter.Antialiasing, True)
+    tc = max(0.0, min(1.0, t))
+    x0, y0 = MARGIN, MARGIN
+    radius = u * 0.62
+
+    # ombre douce sous la touche (plus serrée quand elle est enfoncée)
+    spread = 4.0 - 2.0 * tc
+    for i in range(4):
+        grow = spread * (1 - i / 4.0)
+        alpha = 22 + 10 * i
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(0, 0, 0, alpha))
+        p.drawRoundedRect(QRectF(x0 - grow + 1, y0 - grow + 3, w + 2 * grow - 2, h + 2 * grow - 2),
+                          radius + grow, radius + grow)
+
+    # lueur de la touche enfoncée
+    if tc > 0.0:
+        for i in range(3):
+            glow = QColor(accent)
+            glow.setAlphaF(0.20 * tc * (1 - i / 3.0))
+            p.setPen(QPen(glow, 2.0))
+            p.setBrush(Qt.NoBrush)
+            e = 1.0 + i * 1.6
+            p.drawRoundedRect(QRectF(x0 - e, y0 - e, w + 2 * e, h + 2 * e), radius + e, radius + e)
+
+    # base de la touche (les flancs)
+    base = QRectF(x0, y0, w, h)
+    p.setPen(QPen(_mix("#6E6E6E", accent, 0.55 * tc), 1.0))
+    p.setBrush(_vgrad("#242424", "#0C0C0C", y0, y0 + h))
+    p.drawRoundedRect(base, radius, radius)
+
+    # dessus de la touche : glisse vers le bas quand on appuie
+    travel = u * 0.28
+    side = u * 0.30
+    top_in = u * 0.20 + travel * t
+    face_h = h - u * 0.20 - u * 0.62
+    face = QRectF(x0 + side, y0 + top_in, w - 2 * side, face_h)
+    fr = radius * 0.8
+    top_c = _mix("#575757", accent, 0.30 * tc)
+    bot_c = _mix("#383838", accent, 0.22 * tc)
+    p.setPen(Qt.NoPen)
+    p.setBrush(_vgrad(top_c, bot_c, face.top(), face.bottom()))
+    p.drawRoundedRect(face, fr, fr)
+    # reflet fin le long du bord supérieur
+    hi = QColor(255, 255, 255, 70)
+    p.setPen(QPen(hi, 1.0))
+    p.setBrush(Qt.NoBrush)
+    p.drawRoundedRect(face.adjusted(0.5, 0.5, -0.5, -0.5), fr, fr)
+
+    # légende
+    p.setPen(QColor(TEXT))
+    p.setFont(_bold(font))
+    p.drawText(face, Qt.AlignCenter, shown)
 
 
 class KeyCapWidget(QWidget):
@@ -165,8 +245,11 @@ class KeyCapWidget(QWidget):
             self._t = target
             self.update()
             return
+        curve = QEasingCurve(QEasingCurve.OutCubic if pressed else QEasingCurve.OutBack)
+        if not pressed:
+            curve.setOvershoot(1.4)                  # petit rebond à la remontée
         self._anim.setDuration(PRESS_MS if pressed else RELEASE_MS)
-        self._anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._anim.setEasingCurve(curve)
         self._anim.setStartValue(self._t)
         self._anim.setEndValue(target)
         self._anim.start()
@@ -183,10 +266,10 @@ class KeyCapWidget(QWidget):
 
     # --- dessin
     def _refit(self):
-        self.setFixedSize(total_size(self.font(), self._text))
+        self.setFixedSize(key_size(self.font(), self._text))
 
     def sizeHint(self):
-        return total_size(self.font(), self._text)
+        return key_size(self.font(), self._text)
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -195,5 +278,5 @@ class KeyCapWidget(QWidget):
 
     def paintEvent(self, _event):
         p = QPainter(self)
-        paint_keycap(p, self.font(), self._text, self._t)
+        paint_key(p, self.font(), self._text, self._t)
         p.end()

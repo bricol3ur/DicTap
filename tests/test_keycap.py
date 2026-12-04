@@ -27,13 +27,13 @@ class KeyCapDrawingTests(unittest.TestCase):
         self.font.setPointSize(13)
 
     def test_wider_name_gives_wider_key_and_minimum_is_not_tiny(self):
-        small = keycap.total_size(self.font, "F")
-        wide = keycap.total_size(self.font, "Ctrl droite")
+        small = keycap.inline_size(self.font, "F")
+        wide = keycap.inline_size(self.font, "Ctrl droite")
         self.assertGreater(wide.width(), small.width())
         self.assertGreaterEqual(small.width(), small.height() * 0.9)   # jamais plus étroite que haute
 
     def test_very_long_name_is_elided_in_drawing(self):
-        shown, *_ = keycap.geometry(self.font, "Une touche au nom absurdement long " * 3)
+        shown, *_ = keycap.inline_geometry(self.font, "Une touche au nom absurdement long " * 3)
         self.assertTrue(shown.endswith("…"))
 
     def test_pixmap_is_hidpi_and_img_html_is_well_formed(self):
@@ -42,10 +42,28 @@ class KeyCapDrawingTests(unittest.TestCase):
         self.assertEqual(pm.width(), size.width() * 2)
         name = 'A"B<'
         tag = keycap.keycap_img_html(self.font, name, 1.0)
-        expected = keycap.total_size(self.font, name)
+        expected = keycap.inline_size(self.font, name)
         self.assertTrue(tag.startswith('<img src="data:image/png;base64,'))
         self.assertIn(f'width="{expected.width()}" height="{expected.height()}"', tag)
         self.assertIn('alt="A&quot;B&lt;"', tag)                       # texte alternatif échappé
+
+    def test_key_is_bigger_than_inline_outline_and_grows_with_name(self):
+        self.assertGreater(keycap.key_size(self.font, "Verr Maj").height(),
+                           keycap.inline_size(self.font, "Verr Maj").height())
+        self.assertGreater(keycap.key_size(self.font, "Ctrl droite").width(),
+                           keycap.key_size(self.font, "F").width())
+
+    def test_pressed_key_looks_different_from_released_key(self):
+        key = keycap.KeyCapWidget("Verr Maj")
+        key.show()
+        APP.processEvents()
+        released = key.grab().toImage()
+        with mock.patch.object(keycap, "reduce_motion", return_value=True):
+            key.set_pressed(True)
+        APP.processEvents()
+        pressed = key.grab().toImage()
+        self.assertNotEqual(released, pressed)
+        key.close()
 
     def test_widget_never_takes_focus(self):
         self.assertEqual(keycap.KeyCapWidget("Verr Maj").focusPolicy(), Qt.NoFocus)
@@ -69,7 +87,7 @@ class KeyCapAnimationTests(unittest.TestCase):
         self.assertEqual(self.key.progress(), 1.0)
         self.key.set_pressed(False)
         self.assertEqual(self.key._anim.state(), self.key._anim.State.Running)
-        self.assertLess(self.key._anim.duration(), 200)                          # brève
+        self.assertLess(self.key._anim.duration(), 250)                          # brève
         self.key.skip_animation()
         self.assertEqual(self.key.progress(), 0.0)
 
