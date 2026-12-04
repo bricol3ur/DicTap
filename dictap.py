@@ -509,6 +509,26 @@ class DictapEngine:
             list(segments)
         return model
 
+    def _warm_up(self, model):
+        """
+        Préchauffage : une transcription factice, avec les vrais réglages (langue, beam,
+        détection de voix), pour que la toute première dictée ne paie pas l'initialisation
+        (allocations GPU, détecteur de voix) : environ 4,5 s mesurées sans cela. Un échec ici
+        n'empêche jamais DicTap de démarrer : la vraie dictée se débrouillera seule.
+        """
+        t0 = time.monotonic()
+        try:
+            language = self.settings["language"]               # None = détection automatique
+            beam = self.settings["beam_size"]
+            tone = (0.05 * np.sin(2 * np.pi * 220 * np.arange(audio.SAMPLE_RATE * 2)
+                                  / audio.SAMPLE_RATE)).astype(np.float32)
+            self._run_model(model, tone, language, beam)          # détecteur de voix compris
+            list(model.transcribe(np.zeros(audio.SAMPLE_RATE, dtype=np.float32),
+                                  language=language, beam_size=beam, vad_filter=False)[0])
+            log.info("Préchauffage terminé en %.1f s", time.monotonic() - t0)
+        except Exception:
+            log.warning("Préchauffage ignoré (sans conséquence)", exc_info=True)
+
     def _load_target(self):
         device, name, compute, reason = self._resolve_target()
         if device == "cuda" and self._gpu_name is None:
@@ -536,6 +556,7 @@ class DictapEngine:
             self._emit("error", message=f"Impossible de charger le modèle « {name} » : {exc}",
                        fatal=True)
             return
+        self._warm_up(model)
         with self._model_lock:
             old = self._model
             self._model = model

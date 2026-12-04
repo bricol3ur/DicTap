@@ -135,6 +135,39 @@ class TestDeviceSelection(EngineTestCase):
 
 class TestKeyDuringLoading(EngineTestCase):
 
+    def test_warm_up_runs_before_model_is_published_with_real_settings(self):
+        seen = []
+
+        def factory(dev, name, comp):
+            model = FakeModel(dev)
+            real = model.transcribe
+
+            def spy(audio, **kw):
+                seen.append(kw)
+                return real(audio, **kw)
+            model.transcribe = spy
+            return model
+        eng, self.patches = make_engine(factory=factory)
+        eng.settings.update(beam_size=3, language="en")
+        eng._load_target()
+        self.assertGreaterEqual(len(seen), 2)
+        self.assertTrue(all(kw["beam_size"] == 3 and kw["language"] == "en" for kw in seen))
+        self.assertTrue(any(kw["vad_filter"] for kw in seen))       # détecteur de voix préchauffé
+        self.assertIsNotNone(eng._model)
+
+    def test_warm_up_failure_never_blocks_loading(self):
+        calls = []
+
+        def factory(dev, name, comp):
+            model = FakeModel(dev)
+            model.transcribe = lambda audio, **kw: calls.append(1) or (_ for _ in ()).throw(
+                RuntimeError("préchauffage cassé"))
+            return model
+        eng, self.patches = make_engine(device="cpu", factory=factory)
+        eng._load_target()
+        self.assertTrue(calls)
+        self.assertIsNotNone(eng._model)                            # chargé malgré l'échec
+
     def test_start_ignored_while_loading(self):
         release = threading.Event()
 
@@ -348,7 +381,7 @@ class TestFinalPeriod(EngineTestCase):
         self.assertEqual(dictap.ensure_final_period("谢谢", "zh"), "谢谢")
 
     def test_with_space_between_dictations(self):
-        texts = iter(["Premier essai", "Deuxième essai."])
+        texts = iter(["", "", "Premier essai", "Deuxième essai."])   # 2 premiers : préchauffage
 
         def factory(dev, name, comp):
             model = FakeModel(dev)
