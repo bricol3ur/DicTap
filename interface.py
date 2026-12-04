@@ -1107,6 +1107,11 @@ class MainWindow(QMainWindow):
             self._set_status("transcribing",
                              f"Transcription de {ev['duration']:.1f} s…".replace(".", ","),
                              "Le texte sera collé dans l'application active.")
+        elif kind == "copied":
+            if ev.get("ok"):
+                self._announce("Copié dans le presse-papiers")
+            else:
+                self._notice("Copie impossible : le presse-papiers est occupé.")
         elif kind == "transcript":
             self._add_history(ev["time"], ev["text"])
             if self.isActiveWindow():      # en arrière-plan : pas d'annonce parasite
@@ -1452,8 +1457,9 @@ class MainWindow(QMainWindow):
         if not text:
             self._announce("Aucune dictée à copier")
             return
-        QApplication.clipboard().setText(text)
-        self._announce("Copié dans le presse-papiers")
+        # Pas de QApplication.clipboard() : bloqué plusieurs secondes une fois que la
+        # fenêtre de collage de DicTap possède le presse-papiers (mesuré : 5 à 12 s).
+        self.engine.copy_text(text)
 
     # --- Statistiques
     def _refresh_stats(self):

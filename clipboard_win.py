@@ -334,7 +334,7 @@ class DelayedClipboard:
             raise value
         return value
 
-    def _write(self, text, delayed, job=None):
+    def _write(self, text, delayed, job=None, privacy=True):
         """Dans le thread propriétaire : vide, écrit (différé ou non) + formats de confidentialité."""
         self._job = None                       # notre propre EmptyClipboard ne compte pas
         if not _open_clipboard(self.hwnd):
@@ -346,14 +346,24 @@ class DelayedClipboard:
                 user32.SetClipboardData(CF_UNICODETEXT, None)
             else:
                 _set_data(CF_UNICODETEXT, _text_bytes(text))
-            zero = (0).to_bytes(4, "little")
-            for fid in self._formats.values():
-                _set_data(fid, zero)
+            if privacy:
+                zero = (0).to_bytes(4, "little")
+                for fid in self._formats.values():
+                    _set_data(fid, zero)
         finally:
             user32.CloseClipboard()
         self._job = job
 
     # ---------- API ----------
+    def copy_text(self, text):
+        """
+        Copie volontaire (bouton « Copier ») : texte ordinaire, visible dans l'historique
+        Win+V. Passe par la fenêtre propriétaire : le presse-papiers de Qt se bloquait
+        plusieurs secondes quand cette fenêtre le possédait déjà (même processus).
+        """
+        with self._lock:                       # jamais au milieu d'un collage
+            self._call(lambda: self._write(text, delayed=False, privacy=False))
+
     def paste(self, text, send_keys, restore=True, timeout=3.0, grace=0.3,
               on_rendered=None):
         """

@@ -376,6 +376,37 @@ class TestFinalPeriod(EngineTestCase):
         self.assertNotIn("essai", joined)                  # jamais le texte
 
 
+class TestCopyText(unittest.TestCase):
+    def test_copy_goes_through_owner_window_and_reports(self):
+        eng, patches = make_engine()
+        eng._clipboard = mock.Mock()
+        eng.copy_text("bonjour")
+        for _ in range(100):
+            if not eng.events.empty():
+                break
+            time.sleep(0.01)
+        eng._clipboard.copy_text.assert_called_once_with("bonjour")
+        evs = []
+        while not eng.events.empty():
+            evs.append(eng.events.get())
+        self.assertIn({"type": "copied", "ok": True}, evs)
+
+    def test_copy_failure_reports_not_ok(self):
+        eng, patches = make_engine()
+        eng._clipboard = mock.Mock()
+        eng._clipboard.copy_text.side_effect = OSError("occupé")
+        with self.assertLogs("dictap.engine", level="ERROR"):
+            eng.copy_text("x")
+            for _ in range(100):
+                if not eng.events.empty():
+                    break
+                time.sleep(0.01)
+        evs = []
+        while not eng.events.empty():
+            evs.append(eng.events.get())
+        self.assertIn({"type": "copied", "ok": False}, evs)
+
+
 class TestBeep(unittest.TestCase):
     """Bip joué par la sortie audio avec 250 ms de silence devant (veille Bluetooth)."""
 

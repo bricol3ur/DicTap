@@ -47,6 +47,9 @@ class FakeEngine:
     def model_info(self, name):
         return {"size_mb": 100, "measured": True, "cached": True}
 
+    def copy_text(self, text):
+        self.copied = text
+
     def shutdown(self):
         pass
 
@@ -118,6 +121,17 @@ class HistorySelectionTests(unittest.TestCase):
         APP.processEvents()
         self.assertEqual(self.win.scroll.horizontalScrollBar().maximum(), 0)
         self.assertTrue(self.win.summary_btn.text().endswith("…"))
+
+    def test_copy_button_uses_engine_not_qt_clipboard(self):
+        self.dictate("10:00:00", "bonjour")
+        with mock.patch.object(interface.QApplication, "clipboard") as qt_cb:
+            self.win._copy_selected()
+            qt_cb.assert_not_called()                 # Qt bloquait 5 à 12 s (mesuré)
+        self.assertEqual(self.win.engine.copied, "bonjour")
+
+    def test_copy_failure_is_reported(self):
+        self.win._handle_event({"type": "copied", "ok": False})
+        self.assertIn("Copie impossible", self.win.notice_label.text())
 
     # --- tests
     def test_new_dictation_replaces_old_selection(self):

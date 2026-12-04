@@ -324,6 +324,7 @@ class DictapEngine:
 
         # Presse-papiers (rendu différé), créé au premier collage
         self._clipboard = None
+        self._clipboard_init_lock = threading.Lock()
 
         # Espace entre deux dictées : compteur d'activité (touches, clics) et
         # dernier collage confirmé (cible, compteur, finissait par un blanc)
@@ -947,6 +948,23 @@ class DictapEngine:
                             else None)
         return t_pasted
 
+    def copy_text(self, text):
+        """
+        Copie `text` dans le presse-papiers sans bloquer l'appelant (thread court) ;
+        l'événement « copied » donne le résultat.
+        """
+        def work():
+            try:
+                with self._clipboard_init_lock:
+                    if self._clipboard is None:
+                        self._clipboard = clipboard_win.DelayedClipboard()
+                self._clipboard.copy_text(text)
+                self._emit("copied", ok=True)
+            except Exception:
+                log.exception("Copie dans le presse-papiers impossible")
+                self._emit("copied", ok=False)
+        threading.Thread(target=work, name="copy", daemon=True).start()
+
     def _signal_pasted(self):
         """Bip de confirmation, joué dès que la cible a lu le texte."""
         self._pasted_signaled = True
@@ -959,8 +977,9 @@ class DictapEngine:
         """
         import keyboard
 
-        if self._clipboard is None:
-            self._clipboard = clipboard_win.DelayedClipboard()
+        with self._clipboard_init_lock:
+            if self._clipboard is None:
+                self._clipboard = clipboard_win.DelayedClipboard()
         try:
             res = self._clipboard.paste(
                 text, lambda: keyboard.send("ctrl+v"),
