@@ -44,6 +44,7 @@ d'événements.
 | `stats.py` | Statistiques (nombres seulement) |
 | `settings.py` | Réglages (`config.json`), écriture atomique |
 | `logsetup.py` | Journal (`dictap.log`) |
+| `keycap.py` | Touche de clavier dessinée (phrase d'aide et touche animée), sans animation si Windows les désactive |
 | `av_shim.py` | Remplace PyAV (FFmpeg, GPL) dans l'exécutable : DicTap n'en a pas besoin |
 | `tests/` | Tests unitaires |
 | `packaging/` | Fichiers livrés avec l'exécutable (raccourci Bureau, `DicTap.nfo`) |

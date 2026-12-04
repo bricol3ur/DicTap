@@ -26,6 +26,7 @@ artistique.
 Lancer :  lancer.bat   (ou .venv\\Scripts\\python.exe interface.py)
 """
 
+import html
 import logging
 import os
 import queue
@@ -50,6 +51,7 @@ except ImportError:          # Qt < 6.8
     QAccessibleAnnouncementEvent = None
 
 import audio
+import keycap
 from dictap import DictapEngine, MODEL_SIZE_MB
 from hotkey import is_risky_key
 from logsetup import setup_logging
@@ -98,6 +100,7 @@ QLabel#appTitle {{ font-size: 22pt; font-weight: 700; }}
 QLabel#muted {{ color: {MUTED}; }}
 QLabel#status {{ font-size: 18pt; font-weight: 700; }}
 QLabel#mainHint {{ font-size: 13pt; font-weight: 600; }}
+QWidget#keycap {{ font-size: 14pt; }}
 QLabel#notice {{ color: {ORANGE}; }}
 QLabel#saved {{ color: {GREEN}; font-weight: 600; }}
 QLabel#statValue {{ font-size: 13pt; font-weight: 600; }}
@@ -646,6 +649,7 @@ class MainWindow(QMainWindow):
         self._paused = False
         self._last_status_text = ""
         self._status_text = ""
+        self._hint_tpl = ""             # consigne avec « {key} » pour la touche dessinée
         self._download = None          # {"model", "key", "announced": set()}
         self._really_quit = False
         self._tray = None
@@ -764,6 +768,9 @@ class MainWindow(QMainWindow):
         self.status_label.setObjectName("status")
         self.status_label.setWordWrap(True)     # un statut long passe à la ligne, il n'élargit pas la page
         self.status_label.setFocusPolicy(Qt.NoFocus)   # texte, pas une commande
+        # Touche dessinée (décor) : s'enfonce pendant l'écoute, se relâche ensuite.
+        self.keycap = keycap.KeyCapWidget(self._hotkey_label)
+        self.keycap.setObjectName("keycap")             # taille de police : voir QSS
         self.summary_btn = SummaryButton()
         self.summary_btn.setAccessibleDescription(
             "Active pour ouvrir l'onglet Réglages : langue, modèle et micro.")
@@ -792,7 +799,10 @@ class MainWindow(QMainWindow):
         self.pause_btn.setAccessibleName("Pause")
         self.pause_btn.setToolTip("Alt+P")
 
-        sl.addWidget(self.status_label)
+        status_row = QHBoxLayout()
+        status_row.addWidget(self.status_label, 1)
+        status_row.addWidget(self.keycap, 0, Qt.AlignVCenter | Qt.AlignRight)
+        sl.addLayout(status_row)
         sl.addWidget(self.summary_btn)
         sl.addWidget(self.hint_label)
         sl.addWidget(self.download_main_row)
@@ -1154,20 +1164,46 @@ class MainWindow(QMainWindow):
         self.status_label.setText(f"{symbol} {text}")
         self.status_label.setStyleSheet(f"color: {color};")
         self.status_label.setAccessibleName(f"Statut : {text}")
-        self.hint_label.setText(hint)
+        self._hint_tpl = hint                       # gabarit : « {key} » = nom de la touche
+        self._render_hint()
+        self.keycap.set_pressed(kind == "recording")
         self.setWindowTitle(f"DicTap — {text}")
         if self._tray is not None:
             self._tray.setToolTip(f"DicTap — {text}")
         # Lu par NVDA quand le focus arrive sur Pause (premier élément)
         self.pause_btn.setAccessibleDescription(
-            f"Statut : {text}. {hint} Raccourci Alt+P.")
+            f"Statut : {text}. {self._hint_plain()} Raccourci Alt+P.")
         if announce and text != self._last_status_text:
             self._announce(text)
         self._last_status_text = text
 
     def _main_hint(self):
-        return (f"Maintiens {self._hotkey_label} pour parler · "
+        return ("Maintiens {key} pour parler · "
                 "Double appui pour le mode mains libres")
+
+    def _hint_plain(self):
+        return self._hint_tpl.replace("{key}", self._hotkey_label)
+
+    def _render_hint(self):
+        """
+        Affiche la consigne. Si elle cite la touche, celle-ci est dessinée (petite touche de
+        clavier). Le nom accessible reste la phrase complète en texte : le dessin n'est jamais
+        la seule information. Nom très long : phrase en texte simple, sans dessin.
+        """
+        plain = self._hint_plain()
+        label = self._hotkey_label
+        if "{key}" in self._hint_tpl and label and len(label) <= keycap.MAX_INLINE_CHARS:
+            self.hint_label.ensurePolished()
+            img = keycap.keycap_img_html(self.hint_label.font(), label,
+                                         self.hint_label.devicePixelRatioF())
+            parts = [html.escape(part) for part in self._hint_tpl.split("{key}")]
+            self.hint_label.setTextFormat(Qt.RichText)
+            self.hint_label.setText(img.join(parts))
+            self.hint_label.setAccessibleName(plain)
+        else:
+            self.hint_label.setTextFormat(Qt.PlainText)
+            self.hint_label.setText(plain)
+            self.hint_label.setAccessibleName("")      # Qt expose alors le texte lui-même
 
     def _announce(self, text):
         """Fait lire un message par le lecteur d'écran (Qt >= 6.8)."""
@@ -1240,18 +1276,18 @@ class MainWindow(QMainWindow):
             self.level_bar.reset()
             self._set_pause_button(paused=True)
             self._set_status("paused", "En pause",
-                             f"{self._hotkey_label} a retrouvé sa fonction normale. "
+                             "{key} a retrouvé sa fonction normale. "
                              "Active « Reprendre » (Alt+P) pour dicter.")
         elif kind == "recording":
             self._recording = True
             self._notice("")
             if ev.get("mode") == "handsfree":
                 self._set_status("recording", "Écoute (mains libres)",
-                                 f"Parle. Appuie une fois sur {self._hotkey_label} pour "
+                                 "Parle. Appuie une fois sur {key} pour "
                                  "terminer · Échap pour annuler.")
             else:
                 self._set_status("recording", "Écoute",
-                                 f"Parle. Relâche {self._hotkey_label} pour transcrire · "
+                                 "Parle. Relâche {key} pour transcrire · "
                                  "Échap pour annuler.")
         elif kind == "transcribing":
             self._recording = False
@@ -1287,7 +1323,7 @@ class MainWindow(QMainWindow):
             self.key_change_btn.setEnabled(True)
             self._update_key_display(ev["scan_code"], ev["label"])
             if self._paused:
-                self._set_status("paused", "En pause", self.hint_label.text(), announce=False)
+                self._set_status("paused", "En pause", self._hint_tpl, announce=False)
             else:
                 self._set_status("ready", "Prêt", self._main_hint(), announce=False)
             self._announce(f"Touche de dictée : {ev['label']}")
@@ -1424,6 +1460,7 @@ class MainWindow(QMainWindow):
     # --- Touche
     def _update_key_display(self, scan_code, label):
         self._hotkey_label = label
+        self.keycap.set_text(label)
         self.key_value.setText(f"{label}  (code {scan_code})")
         if is_risky_key(scan_code):
             self.key_warning.setText(

@@ -82,6 +82,10 @@ Quand le statut indique **« Prêt »**, tu peux dicter.
    navigateur…).
 2. **Maintiens Verr Maj**, parle, puis **relâche** : le texte apparaît.
 
+Dans la fenêtre de DicTap, une petite **touche de clavier dessinée** (à droite du statut, et dans la
+phrase d'aide) montre la touche de dictée : elle s'enfonce pendant que tu parles et se relâche ensuite.
+Si tu changes de touche dans les réglages, le dessin affiche la nouvelle.
+
 | Geste | Effet |
 |---|---|
 | **Maintenir** Verr Maj, parler, relâcher | Le texte est transcrit puis collé |
@@ -135,15 +139,18 @@ DicTap est conçu pour être utilisable sans souris et avec un lecteur d'écran.
 - Si un lecteur d'écran est lancé *après* DicTap, DicTap reprend la priorité sur la touche pour que
   le lecteur d'écran n'annonce pas « verrouillage majuscule » en boucle.
 - Contrastes conformes WCAG AA ; la fenêtre s'adapte à l'écran.
+- La touche dessinée est un décor : le nom de la touche est toujours aussi écrit en texte, et son
+  animation (moins de 0,2 s) disparaît si tu as désactivé les animations de Windows
+  (Paramètres > Accessibilité > Effets visuels).
 
 ## Vie privée
 
 - La transcription se fait **sur ton ordinateur**. Aucune donnée vocale ni aucun texte n'est envoyé.
 - L'audio reste en mémoire et n'est **jamais écrit sur le disque**.
 - DicTap demande à Windows de ne **pas** garder les dictées collées dans l'historique du presse-papiers
-  (Win+V) ni dans le presse-papiers synchronisé. Ce point est encore en cours de vérification sur
-  différentes configurations : dis-nous si tu en vois apparaître. Le bouton « Copier », lui, place
-  bien le texte dans le presse-papiers.
+  (Win+V) ni dans le presse-papiers synchronisé. Vérifié sur Windows 11 : tes autres copies
+  apparaissent dans Win+V, pas les dictées. Dis-nous si tu en vois apparaître chez toi. Le bouton
+  « Copier », lui, place bien le texte dans le presse-papiers (donc dans Win+V).
 - L'historique des dictées n'existe qu'à l'écran et disparaît quand tu quittes DicTap.
 - Sur le disque, dans `%LOCALAPPDATA%\dictap\` : tes réglages, des statistiques (des nombres) et un
   journal technique. **Le texte dicté n'y figure jamais.**

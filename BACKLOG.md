@@ -36,7 +36,7 @@ plan validé, application, tests, commit, test réel guidé une action à la foi
 ## Tests réels restants (étape 5)
 
 - [ ] Collage dans de vraies applications, dont une lente (navigateur, Electron).
-- [ ] **Win+V** : vérifier que la dictée n'apparaît pas dans l'historique du presse-papiers.
+- [x] **Win+V** : vérifié le 4 décembre 2026 (Windows 11, historique activé) : les autres copies apparaissent, aucune dictée DicTap.
 - [ ] Changement de modèle réel (téléchargement + annulation), touche pendant le chargement.
 - [ ] Statistiques sur de vraies dictées.
 - [ ] Écart de durée non expliqué : medium sur processeur, environ 10 s en usage réel contre 5,4 s au banc.
