@@ -58,6 +58,7 @@ from ctypes import wintypes
 
 import numpy as np
 
+import av_shim
 import audio
 import clipboard_win
 import gpu
@@ -67,6 +68,8 @@ from hotkey import Action, HotkeyFSM, HotkeyListener, ScreenReaderWatch, capture
 from models import MODEL_SIZE_MB, MEASURED_SIZES  # noqa: F401 (ré-export pour l'interface)
 from settings import Settings
 from stats import Stats
+
+av_shim.install()      # avant tout import de faster_whisper (voir av_shim.py)
 
 log = logging.getLogger("dictap.engine")
 

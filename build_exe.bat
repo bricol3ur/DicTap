@@ -45,6 +45,7 @@ echo.
     --collect-binaries nvidia.cublas ^
     --collect-binaries nvidia.cuda_nvrtc ^
     --hidden-import "winsound" ^
+    --exclude-module av ^
     interface.py
 if errorlevel 1 goto :echec
 
@@ -53,6 +54,8 @@ echo Copie des textes de licence...
 xcopy /e /i /y "licenses" "dist\DicTap\licenses" >nul
 if errorlevel 1 goto :echec
 copy /y "packaging\Creer un raccourci sur le Bureau.bat" "dist\DicTap\" >nul
+if errorlevel 1 goto :echec
+copy /y "LICENSE" "dist\DicTap\" >nul
 if errorlevel 1 goto :echec
 
 echo.

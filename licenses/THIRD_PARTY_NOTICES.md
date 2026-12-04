@@ -31,6 +31,9 @@ NVIDIA CUDA Toolkit (Annexe A du contrat), livrés ici sans modification, unique
 copier, vendre, louer ni sous-licencier ces bibliothèques, et ne pas les décompiler. Les
 notices de code tiers incluses dans cuBLAS figurent à la fin de ce contrat.
 
-## FFmpeg (via PyAV)
+## FFmpeg (PyAV) : non inclus
 
-*À traiter avant la publication publique : voir `BACKLOG.md`.*
+faster-whisper dépend du paquet PyAV (FFmpeg), qui embarque des bibliothèques sous licence GPL
+(libx264, libx265). DicTap n'en a pas besoin (il transcrit directement le micro) : l'exécutable
+l'exclut et le remplace par un module vide (`av_shim.py`). Aucune bibliothèque FFmpeg n'est donc
+livrée.

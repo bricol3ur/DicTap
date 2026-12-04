@@ -23,6 +23,10 @@ import threading
 import time
 from pathlib import Path
 
+import av_shim
+
+av_shim.install()      # faster_whisper.utils importe « av » : voir av_shim.py
+
 log = logging.getLogger(__name__)
 
 # Taille de model.bin + fichiers annexes, en Mo (10^6 octets).

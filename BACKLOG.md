@@ -26,11 +26,8 @@ plan validé, application, tests, commit, test réel guidé une action à la foi
    - [x] **Licence NVIDIA vérifiée (4 décembre 2026)** : cuBLAS et NVRTC sont redistribuables
          (Annexe A du contrat CUDA), sous conditions ; texte du contrat et notices ajoutés dans
          `licenses/` (`NVIDIA-CUDA-EULA.txt`, `THIRD_PARTY_NOTICES.md`). Lecture du texte, pas un avis juridique.
-   - [ ] **FFmpeg / PyAV** : le paquet `av` (requis par faster-whisper, jamais utilisé par DicTap)
-         embarque des DLL FFmpeg dont libx264 et libx265 (GPL). Avant la publication publique :
-         soit exclure `av` et le remplacer par un module vide (à tester : la dictée doit rester
-         intacte), soit publier les notices et l'offre de sources.
-   - [ ] Fichier `LICENSE` (MIT) : nom du titulaire du copyright à confirmer.
+   - [x] **FFmpeg / PyAV** exclu de l'exécutable et remplacé par `av_shim.py` (sans bibliothèques GPL) : à valider en réel avec le nouvel exe.
+   - [x] Fichier `LICENSE` (MIT, « Bricol3ur, créateur de DicTap »).
 3. **Publication bêta**
    - [ ] D'abord à des amis (visée vers le 8 décembre), puis sur GitHub.
    - [ ] README en français, licence, note d'accessibilité et de confidentialité, version « bêta ».
