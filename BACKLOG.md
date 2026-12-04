@@ -28,10 +28,15 @@ plan validé, application, tests, commit, test réel guidé une action à la foi
          `licenses/` (`NVIDIA-CUDA-EULA.txt`, `THIRD_PARTY_NOTICES.md`). Lecture du texte, pas un avis juridique.
    - [x] **FFmpeg / PyAV** exclu de l'exécutable et remplacé par `av_shim.py` (sans bibliothèques GPL) : à valider en réel avec le nouvel exe.
    - [x] Fichier `LICENSE` (MIT, « Bricol3ur, créateur de DicTap »).
-3. **Publication bêta**
-   - [ ] D'abord à des amis (visée vers le 8 décembre), puis sur GitHub.
-   - [ ] README en français, licence, note d'accessibilité et de confidentialité, version « bêta ».
-   - [ ] Décider de la réécriture de l'historique git avant publication (dépôt privé pour l'instant).
+3. **Publication bêta : faite le 4 décembre 2026**
+   - [x] Release publique (pré-release) : https://github.com/bricol3ur/DicTap/releases/tag/v0.1.0-beta
+         — zip 738 985 784 octets, SHA-256 `1412cff3…7540` vérifié par GitHub.
+   - [x] README en français, licence MIT, note d'accessibilité et de confidentialité, version « bêta ».
+   - [x] Historique git réécrit et nettoyé avant publication.
+   - [x] Bug « page Raccourcis doublée pendant le chargement du modèle » corrigé (e4d9dff), zip refait.
+   - [ ] Recueillir les retours des amis testeurs (issues GitHub), JAWS / Narrateur en particulier.
+   - [ ] Optionnel : déplacer le tag `v0.1.0-beta` sur le dernier commit (les archives « Source code »
+         auto-générées montrent encore l'ancien commit 8279fa2).
 
 ## Tests réels restants (étape 5)
 
@@ -43,6 +48,9 @@ plan validé, application, tests, commit, test réel guidé une action à la foi
 
 ## Fait récemment (validé en réel)
 
+- 4 décembre 2026 : bêta publiée sur GitHub ; préchauffage du modèle (la première dictée ne paie plus
+  l'initialisation) ; touche animée rétro ; astuces dans Paramètres > Raccourcis ; correctif de la page
+  Raccourcis doublée pendant le chargement (test de non-régression ajouté).
 - Paliers A, A2, A3 : sélection de la dictée sans vol de focus, espace entre dictées, point final,
   hook clavier réinstallable, surveillance des lecteurs d'écran.
 - Sons : flux audio gardé ouvert avec silence continu, bip de début avant l'ouverture du micro,
@@ -74,6 +82,10 @@ plan validé, application, tests, commit, test réel guidé une action à la foi
   (couleurs, sensibilité).
 
 ## Idées à trier
+
+- Surveiller les autres endroits où un widget est remplacé avec `replaceWidget` : il ne masque pas
+  l'ancien (cause du bug des Raccourcis). Aujourd'hui seul `set_shortcuts` le fait.
+- Un script de publication (build, zip, SHA-256, mise à jour des textes) éviterait les étapes à la main.
 
 - Ctrl+Tab / Ctrl+Maj+Tab pour changer d'onglet dans les Paramètres (standard Windows), si un testeur le demande.
 - Orange d'avertissement (message rare) qui peut encore agrandir la page : réserver sa place si gênant.
