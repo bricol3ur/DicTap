@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import numpy as np  # noqa: E402
 from PySide6.QtCore import Qt  # noqa: E402
-from PySide6.QtWidgets import QApplication, QLineEdit  # noqa: E402
+from PySide6.QtWidgets import QApplication, QLineEdit, QWidget  # noqa: E402
 
 import interface  # noqa: E402
 from settings import Settings  # noqa: E402
@@ -133,6 +133,21 @@ class HistorySelectionTests(unittest.TestCase):
         self.assertLess(pos[self.win.lang_combo], pos[self.win.stats_reset_btn])   # Réglages avant Statistiques
         self.assertLess(pos[self.win.stats_reset_btn], pos[d.shortcuts])           # puis Raccourcis
         self.assertEqual(len(chain), len(set(chain)))      # aucun doublon
+
+    def test_shortcuts_rebuild_leaves_no_stale_copy_visible(self):
+        d = self.win.settings_dialog
+        d.set_shortcuts(self.win._hotkey_label)
+        d.show()
+        old = d._shortcuts_holder
+        d.set_shortcuts(self.win._hotkey_label)            # sans repasser par la boucle d'événements
+        self.assertIsNot(d._shortcuts_holder, old)
+        self.assertIsNone(old.parentWidget())              # l'ancien bloc n'est plus dans l'onglet
+        self.assertFalse(old.isVisible())
+        page = d._shortcuts_holder.parentWidget()
+        holders = [c for c in page.children()
+                   if isinstance(c, QWidget) and c.isVisibleTo(page)]
+        self.assertEqual(holders, [d._shortcuts_holder])   # une seule copie affichée
+        d.hide()
 
     def test_download_row_progress_percentage_then_success_hides_after_10_s(self):
         self.win._start_download("tiny", "model_cpu")

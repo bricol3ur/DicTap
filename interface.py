@@ -651,8 +651,15 @@ class SettingsDialog(QDialog):
             self.add_tab("Raccourcis", holder)
         else:                                   # remplace le contenu de l'onglet existant
             layout = self._shortcuts_holder.parentWidget().layout()
-            layout.replaceWidget(self._shortcuts_holder, holder)
-            self._shortcuts_holder.deleteLater()
+            old = self._shortcuts_holder
+            layout.replaceWidget(old, holder)
+            # replaceWidget laisse l'ancien bloc affiché : sans ce masquage immédiat il reste
+            # superposé au nouveau tant que deleteLater() n'est pas traité (boucle occupée
+            # pendant le chargement du modèle).
+            old.hide()
+            old.setParent(None)
+            old.deleteLater()
+            holder.show()
         self._shortcuts_holder = holder
         self.shortcuts = table
         self.tips_box = tips_box
