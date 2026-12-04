@@ -82,7 +82,7 @@ Quand le statut indique **« Prêt »**, tu peux dicter.
    navigateur…).
 2. **Maintiens Verr Maj**, parle, puis **relâche** : le texte apparaît.
 
-Dans la fenêtre de DicTap, une petite **touche de clavier dessinée** (à droite du statut, et dans la
+Dans la fenêtre de DicTap, une petite **touche de clavier dessinée** (à gauche du statut, et dans la
 phrase d'aide) montre la touche de dictée : elle s'enfonce et sa LED s'allume pendant que tu parles, puis elle se relâche.
 Si tu changes de touche dans les réglages, le dessin affiche la nouvelle.
 
@@ -119,7 +119,8 @@ Ouvre-les avec **Ctrl+virgule** ou le bouton « Paramètres ». Tu y trouves tro
   processeur), modèle, langue, bips, presse-papiers.
 - **Statistiques** : mots dictés, vitesse, temps de parole, série de jours. Uniquement des nombres,
   jamais de texte.
-- **Raccourcis** : la liste de tous les raccourcis clavier.
+- **Raccourcis** : la liste de tous les raccourcis clavier, puis « Trucs et astuces » (dictée
+  mains libres, traduction express, accessibilité…), toutes affichées d'un coup.
 
 **Changer de touche** : utile si une autre application utilise déjà Verr Maj. La touche choisie est
 reconnue par sa position sur le clavier, quelle que soit la langue du clavier.
@@ -140,7 +141,6 @@ DicTap est conçu pour être utilisable sans souris et avec un lecteur d'écran.
 - Si un lecteur d'écran est lancé *après* DicTap, DicTap reprend la priorité sur la touche pour que
   le lecteur d'écran n'annonce pas « verrouillage majuscule » en boucle.
 - Contrastes conformes WCAG AA ; la fenêtre s'adapte à l'écran.
-- Le bloc « Trucs et astuces » montre une astuce à la fois et change toutes les 12 secondes. Les boutons « Précédente », « Suivante » et « Pause » le commandent au clavier ; le défilement s'arrête tout seul pendant que la souris ou le focus est sur le bloc, et rien n'est annoncé par les lecteurs d'écran sans que tu aies navigué toi-même.
 - La touche dessinée est un décor : le nom de la touche est toujours aussi écrit en texte, et son
   animation (moins de 0,2 s) disparaît si tu as désactivé les animations de Windows
   (Paramètres > Accessibilité > Effets visuels).

@@ -213,84 +213,62 @@ if __name__ == "__main__":
 
 
 class TipsTests(_WindowCase):
-    """Bloc « Trucs et astuces » : une astuce à la fois, diaporama accessible."""
+    """« Trucs et astuces » : sous les raccourcis, dans Paramètres, toutes affichées."""
 
     def setUp(self):
         super().setUp()
-        self.win.show()
-        APP.processEvents()
-        self.win._tip_index = 0
-        self.win._show_tip()
+        self.dlg = self.win.settings_dialog
 
-    def test_group_is_named_and_green_bold_in_stylesheet(self):
-        self.assertEqual(self.win.tips_box.title(), "Trucs et astuces")
+    def test_main_window_has_no_tips_block(self):
+        self.assertFalse(hasattr(self.win, "tip_label"))
+        self.assertFalse(any(g.title() == "Trucs et astuces"
+                             for g in self.win.content.findChildren(interface.QGroupBox)))
+
+    def test_group_is_below_shortcuts_in_same_tab_and_green_bold(self):
+        self.dlg.tabs.setCurrentIndex(self.dlg.tabs.count() - 1)
+        self.dlg.resize(700, 800)
+        self.dlg.show()
+        APP.processEvents()
+        box = self.dlg.tips_box
+        self.assertEqual(box.title(), "Trucs et astuces")
+        self.assertIs(box.parentWidget(), self.dlg.shortcuts.parentWidget().parentWidget())
+        self.assertGreater(box.mapTo(box.parentWidget(), box.rect().topLeft()).y(),
+                           self.dlg.shortcuts.mapTo(box.parentWidget(), self.dlg.shortcuts.rect().topLeft()).y())
         self.assertIn(f"QGroupBox#tips::title {{ color: {interface.GREEN}; font-weight: 700; }}",
                       interface.QSS)
+        self.dlg.close()
 
-    def test_one_tip_at_a_time_with_counter(self):
-        self.assertEqual(self.win.tip_label.text(), self.win.TIPS[0].replace("{key}", self.label))
-        self.assertEqual(self.win.tip_counter.text(), f"Astuce 1 sur {len(self.win.TIPS)}")
-        self.assertNotIn("{key}", self.win.tip_label.text())
-
-    def test_next_and_previous_wrap_around_and_are_announced(self):
-        n = len(self.win.TIPS)
-        with mock.patch.object(self.win, "_announce") as announce:
-            self.win.tip_prev.click()
-            self.assertEqual(self.win.tip_counter.text(), f"Astuce {n} sur {n}")
-            announce.assert_called_with(self.win.tip_label.text())
-            self.win.tip_next.click()
-            self.assertEqual(self.win.tip_counter.text(), f"Astuce 1 sur {n}")
-
-    def test_automatic_rotation_is_silent(self):
-        with mock.patch.object(self.win, "_announce") as announce:
-            self.win._tips_tick()
-        self.assertEqual(self.win.tip_counter.text(), f"Astuce 2 sur {len(self.win.TIPS)}")
-        announce.assert_not_called()                  # jamais d'annonce non sollicitée
-
-    def test_pause_stops_rotation_and_can_resume(self):
-        with mock.patch.object(self.win, "_announce") as announce:
-            self.win.tip_play.click()
-            announce.assert_called_with("Défilement des astuces en pause")
-        self.assertFalse(self.win._tips_timer.isActive())
-        self.assertEqual(self.win.tip_play.text(), "Reprendre")
-        self.assertIn("Reprendre", self.win.tip_play.accessibleName())
-        self.win._tips_tick()
-        self.assertEqual(self.win.tip_counter.text(), f"Astuce 1 sur {len(self.win.TIPS)}")
-        self.win.tip_play.click()
-        self.assertTrue(self.win._tips_timer.isActive())
-        self.assertEqual(self.win.tip_play.text(), "Pause")
-        self.assertIn("Mettre en pause", self.win.tip_play.accessibleName())
-
-    def test_rotation_waits_while_user_is_reading(self):
-        with mock.patch.object(self.win.tips_box, "underMouse", return_value=True):
-            self.win._tips_tick()
-        self.assertEqual(self.win._tip_index, 0)
-        self.win.tip_next.setFocus()
-        APP.processEvents()
-        if self.win.tip_next.hasFocus():
-            self.win._tips_tick()
-            self.assertEqual(self.win._tip_index, 0)
-
-    def test_rotation_interval_gives_time_to_read(self):
-        self.assertGreaterEqual(self.win.TIP_INTERVAL_MS, 8000)
-        self.assertEqual(self.win._tips_timer.interval(), self.win.TIP_INTERVAL_MS)
+    def test_all_tips_are_listed_at_once_with_current_key(self):
+        text = self.dlg.tips_label.accessibleName()
+        for tip in interface.TIPS:
+            self.assertIn(tip.replace("{key}", self.label), text)
+        self.assertNotIn("{key}", text)
+        self.assertEqual(self.dlg.tips_label.text().count("<li>"), len(interface.TIPS))
 
     def test_tips_follow_key_change(self):
         self.event("hotkey", scan_code=100, label="F24")
-        self.assertEqual(self.win.tip_label.text(), self.win.TIPS[0].replace("{key}", "F24"))
+        self.assertIn("F24", self.dlg.tips_label.accessibleName())
+        self.assertNotIn(self.label + " :", self.dlg.tips_label.accessibleName())
 
     def test_translation_and_accessibility_tips_exist_with_caveats(self):
-        text = " ".join(self.win.TIPS)
+        text = " ".join(interface.TIPS)
         self.assertIn("Traduction express", text)
         self.assertIn("sans garantie", text)
         self.assertIn("NVDA", text)
 
-    def test_controls_are_buttons_with_names_and_text_has_no_focus(self):
-        self.assertEqual(self.win.tip_label.focusPolicy(), Qt.NoFocus)
-        for btn in (self.win.tip_prev, self.win.tip_play, self.win.tip_next):
-            self.assertTrue(btn.accessibleName())
-            self.assertNotEqual(btn.focusPolicy(), Qt.NoFocus)
+    def test_text_has_no_focus_so_tab_order_is_unchanged(self):
+        self.assertEqual(self.dlg.tips_label.focusPolicy(), Qt.NoFocus)
 
-    def test_tip_space_is_reserved_so_window_does_not_jump(self):
-        self.assertGreaterEqual(self.win.tip_label.minimumHeight(),
-                                self.win.tip_label.fontMetrics().lineSpacing() * 2)
+
+class HistoryHeightTests(_WindowCase):
+    def test_history_always_shows_at_least_four_rows(self):
+        h = self.win.history
+        needed = h.horizontalHeader().sizeHint().height() + 4 * h.verticalHeader().defaultSectionSize()
+        self.assertGreaterEqual(h.sizeHint().height(), needed)
+        self.assertGreaterEqual(h.minimumSizeHint().height(), needed)
+
+    def test_keycap_is_left_of_status(self):
+        self.win.resize(660, 900)
+        self.win.show()
+        APP.processEvents()
+        self.assertLess(self.win.keycap.geometry().x(), self.win.status_label.geometry().x())

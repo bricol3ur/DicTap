@@ -30,7 +30,6 @@ import html
 import logging
 import os
 import queue
-import random
 import sys
 import time
 
@@ -221,12 +220,23 @@ class ReadOnlyTable(QTableWidget):
     """Tableau accessible : flèches pour parcourir, Tab pour en sortir."""
 
     copy_requested = Signal()
-    preferred_height = None          # hauteur souhaitée par la mise en page (sinon celle de Qt)
+    visible_rows = None              # nombre de lignes à toujours montrer (sinon taille de Qt)
+
+    def _rows_height(self):
+        return (self.horizontalHeader().sizeHint().height()
+                + self.visible_rows * self.verticalHeader().defaultSectionSize()
+                + 2 * self.frameWidth() + 2)
 
     def sizeHint(self):
         hint = super().sizeHint()
-        if self.preferred_height:
-            hint.setHeight(self.preferred_height)
+        if self.visible_rows:
+            hint.setHeight(self._rows_height())
+        return hint
+
+    def minimumSizeHint(self):
+        hint = super().minimumSizeHint()
+        if self.visible_rows:
+            hint.setHeight(self._rows_height())
         return hint
 
     def __init__(self, headers, parent=None, stretch_col=None):
@@ -492,6 +502,23 @@ class LevelMeter(QWidget):
 # ======================================================================
 #  Fenêtre « Paramètres »
 # ======================================================================
+TIPS = (
+    "Double appui sur {key} : dictée mains libres. Parle, puis un appui pour terminer.",
+    "Maj + {key} : ta vraie touche {key}, pour taper en majuscules.",
+    "Échap pendant l'écoute : annule, rien n'est collé. Alt+P met DicTap en pause ou le reprend.",
+    "Traduction express : dans les Réglages, choisis une autre langue (par exemple Allemand) "
+    "puis dicte en français. Effet observé de Whisper, sans garantie : relis le résultat.",
+    "Une autre application utilise déjà {key} ? Change la touche dans les Réglages.",
+    "Fermer la fenêtre garde DicTap actif près de l'horloge. Ctrl+Q le quitte vraiment.",
+    "Accessibilité : tout se pilote au clavier et les états sont annoncés aux lecteurs "
+    "d'écran. Testé avec NVDA ; retours JAWS et Narrateur bienvenus.",
+)
+
+
+def tips_lines(hotkey_label):
+    return [tip.replace("{key}", hotkey_label) for tip in TIPS]
+
+
 def shortcut_rows(hotkey_label):
     """(raccourci, action) : la source unique de la liste des raccourcis affichée."""
     return [
@@ -537,6 +564,8 @@ class SettingsDialog(QDialog):
         layout.addLayout(row)
 
         self.shortcuts = None
+        self.tips_box = None
+        self.tips_label = None
         self._shortcuts_holder = None
         self.escape_blocked = lambda: False      # vrai pendant la capture d'une touche
 
@@ -587,15 +616,37 @@ class SettingsDialog(QDialog):
         table.setFixedHeight(table.horizontalHeader().height()
                              + sum(table.rowHeight(r) for r in range(len(rows))) + 8)
         bl.addWidget(table)
+
+        # Trucs et astuces, sous les raccourcis : toutes affichées, l'onglet défile si besoin.
+        tips_box = QGroupBox("Trucs et astuces")
+        tips_box.setObjectName("tips")
+        tl = QVBoxLayout(tips_box)
+        lines = tips_lines(hotkey_label)
+        tips_label = QLabel()
+        tips_label.setTextFormat(Qt.RichText)
+        tips_label.setWordWrap(True)
+        tips_label.setFocusPolicy(Qt.NoFocus)
+        items = "".join(f"<li>{html.escape(line)}</li>" for line in lines)
+        tips_label.setText(f'<ul style="margin: 0 0 0 -18px;">{items}</ul>')
+        tips_label.setAccessibleName(" ".join(lines))    # le lecteur d'écran lit le texte brut
+        tl.addWidget(tips_label)
+
+        holder = QWidget()
+        hl = QVBoxLayout(holder)
+        hl.setContentsMargins(0, 0, 0, 0)
+        hl.setSpacing(10)
+        hl.addWidget(box)
+        hl.addWidget(tips_box)
         if self._shortcuts_holder is None:
-            self.add_tab("Raccourcis", box)
-            self._shortcuts_holder = box
+            self.add_tab("Raccourcis", holder)
         else:                                   # remplace le contenu de l'onglet existant
             layout = self._shortcuts_holder.parentWidget().layout()
-            layout.replaceWidget(self._shortcuts_holder, box)
+            layout.replaceWidget(self._shortcuts_holder, holder)
             self._shortcuts_holder.deleteLater()
-            self._shortcuts_holder = box
+        self._shortcuts_holder = holder
         self.shortcuts = table
+        self.tips_box = tips_box
+        self.tips_label = tips_label
 
     @staticmethod
     def _focusable_in_layout(layout):
@@ -746,7 +797,7 @@ class MainWindow(QMainWindow):
         self.content = content
         self.scroll.setWidget(content)
         root = QVBoxLayout(content)
-        root.setContentsMargins(18, 10, 18, 12)
+        root.setContentsMargins(18, 10, 18, 18)       # bas = côtés : même respiration
         root.setSpacing(8)
 
         # --- En-tête
@@ -808,8 +859,9 @@ class MainWindow(QMainWindow):
         self.pause_btn.setToolTip("Alt+P")
 
         status_row = QHBoxLayout()
+        status_row.setSpacing(28)                       # espace net entre la touche et le statut
+        status_row.addWidget(self.keycap, 0, Qt.AlignVCenter | Qt.AlignLeft)
         status_row.addWidget(self.status_label, 1)
-        status_row.addWidget(self.keycap, 0, Qt.AlignVCenter | Qt.AlignRight)
         sl.addLayout(status_row)
         sl.addWidget(self.summary_btn)
         sl.addWidget(self.hint_label)
@@ -823,8 +875,7 @@ class MainWindow(QMainWindow):
         hist_box = QGroupBox("Dernières dictées")
         hl = QVBoxLayout(hist_box)
         self.history = ReadOnlyTable(["Heure", "Texte"], stretch_col=1)
-        self.history.setMinimumHeight(104)
-        self.history.preferred_height = 112
+        self.history.visible_rows = 4        # au moins les 4 dernières dictées
         self.history.setAccessibleName("Historique des dictées")
         self.history.setAccessibleDescription(
             "Flèches pour parcourir, Entrée ou Ctrl+C pour copier la dictée sélectionnée.")
@@ -840,14 +891,14 @@ class MainWindow(QMainWindow):
         self.clear_btn.setEnabled(False)               # rien à vider au départ
         self.copy_btn = QPushButton("Copier")
         self.copy_btn.setAccessibleName("Copier la dictée sélectionnée")
-        hl.addWidget(self.history)
+        hl.addWidget(self.history, 1)
         hl.addWidget(self.detail)
         row = QHBoxLayout()
         row.addStretch(1)
         row.addWidget(self.clear_btn)
         row.addWidget(self.copy_btn)
         hl.addLayout(row)
-        root.addWidget(hist_box)
+        root.addWidget(hist_box, 1)      # la liste des dictées absorbe la place libre
 
         # --- Réglages
         cfg_box = QGroupBox("Réglages")
@@ -1056,40 +1107,6 @@ class MainWindow(QMainWindow):
         st.addWidget(note)
         self._stats_box = stats_box
 
-        # --- Trucs et astuces : une astuce à la fois, diaporama accessible
-        tips_box = QGroupBox("Trucs et astuces")
-        tips_box.setObjectName("tips")
-        self.tips_box = tips_box
-        tl = QVBoxLayout(tips_box)
-        self.tip_label = QLabel()
-        self.tip_label.setWordWrap(True)
-        self.tip_label.setTextFormat(Qt.PlainText)
-        self.tip_label.setFocusPolicy(Qt.NoFocus)
-        self.tip_counter = QLabel()
-        self.tip_counter.setObjectName("muted")
-        self.tip_prev = QPushButton("◀ Précédente")
-        self.tip_prev.setAccessibleName("Astuce précédente")
-        self.tip_play = QPushButton("Pause")
-        self.tip_next = QPushButton("Suivante ▶")
-        self.tip_next.setAccessibleName("Astuce suivante")
-        tip_row = QHBoxLayout()
-        tip_row.addWidget(self.tip_counter, 1)
-        for btn in (self.tip_prev, self.tip_play, self.tip_next):
-            tip_row.addWidget(btn)
-        tl.addWidget(self.tip_label)
-        tl.addLayout(tip_row)
-        root.addWidget(tips_box)
-        self._tip_index = random.randrange(len(self.TIPS))   # départ variable d'un lancement à l'autre
-        self._tips_playing = True
-        self._tips_timer = QTimer(self)
-        self._tips_timer.setInterval(self.TIP_INTERVAL_MS)
-        self._tips_timer.timeout.connect(self._tips_tick)
-        self.tip_prev.clicked.connect(lambda: self._step_tip(-1))
-        self.tip_next.clicked.connect(lambda: self._step_tip(+1))
-        self.tip_play.clicked.connect(self._toggle_tips_playing)
-        self._set_tips_playing(True, announce=False)
-        self._show_tip(announce=False)
-        root.addStretch(1)
 
         # --- Fenêtre Paramètres : Réglages, Statistiques, Raccourcis
         self.settings_dialog = SettingsDialog(self)
@@ -1159,7 +1176,7 @@ class MainWindow(QMainWindow):
         quand le texte change (téléchargement du modèle, enregistrement...).
         """
         self.summary_btn.setFixedHeight(36)
-        for label, lines in ((self.status_label, 2), (self.hint_label, 2), (self.tip_label, 2)):
+        for label, lines in ((self.status_label, 2), (self.hint_label, 2)):
             label.ensurePolished()
             label.setMinimumHeight(label.fontMetrics().lineSpacing() * lines + 6)
 
@@ -1173,7 +1190,7 @@ class MainWindow(QMainWindow):
         screen = self.screen() or QApplication.primaryScreen()
         avail = screen.availableGeometry()
         width = min(max(hint.width() + 30, 520), avail.width() - 40)
-        height = min(hint.height() + 6, avail.height() - 48)      # 48 px : barre de titre et bordures
+        height = min(hint.height(), avail.height() - 48)      # 48 px : barre de titre et bordures
         self.resize(width, height)
         self.setMinimumSize(min(400, avail.width()), min(320, avail.height()))
 
@@ -1217,67 +1234,6 @@ class MainWindow(QMainWindow):
     def _main_hint(self):
         return ("Maintiens {key} pour parler · "
                 "Double appui pour le mode mains libres")
-
-    TIP_INTERVAL_MS = 12000          # de quoi lire 2 à 3 lignes sans se presser
-    TIPS = (
-        "Double appui sur {key} : dictée mains libres. Parle, puis un appui pour terminer.",
-        "Maj + {key} : ta vraie touche {key}, pour taper en majuscules.",
-        "Échap pendant l'écoute : annule, rien n'est collé. Alt+P met DicTap en pause ou le reprend.",
-        "Traduction express : dans Paramètres, choisis une autre langue (par exemple Allemand) "
-        "puis dicte en français. Effet observé de Whisper, sans garantie : relis le résultat.",
-        "Une autre application utilise déjà {key} ? Change la touche dans Paramètres "
-        "(Ctrl+virgule).",
-        "Fermer la fenêtre garde DicTap actif près de l'horloge. Ctrl+Q le quitte vraiment.",
-        "Accessibilité : tout se pilote au clavier et les états sont annoncés aux lecteurs "
-        "d'écran. Testé avec NVDA ; retours JAWS et Narrateur bienvenus.",
-    )
-
-    def _tip_text(self):
-        return self.TIPS[self._tip_index].replace("{key}", self._hotkey_label)
-
-    def _show_tip(self, announce=False):
-        """Affiche l'astuce courante. Annoncée seulement si l'utilisateur a navigué lui-même :
-        un texte qui change tout seul ne doit jamais interrompre un lecteur d'écran."""
-        text = self._tip_text()
-        self.tip_label.setText(text)
-        self.tip_counter.setText(f"Astuce {self._tip_index + 1} sur {len(self.TIPS)}")
-        if announce:
-            self._announce(text)
-
-    def _step_tip(self, delta):
-        self._tip_index = (self._tip_index + delta) % len(self.TIPS)
-        self._show_tip(announce=True)
-        if self._tips_playing:
-            self._tips_timer.start()          # repart de zéro : on laisse le temps de lire
-
-    def _set_tips_playing(self, playing, announce=True):
-        self._tips_playing = playing
-        if playing:
-            self._tips_timer.start()
-            self.tip_play.setText("Pause")
-            self.tip_play.setAccessibleName("Mettre en pause le défilement des astuces")
-        else:
-            self._tips_timer.stop()
-            self.tip_play.setText("Reprendre")
-            self.tip_play.setAccessibleName("Reprendre le défilement des astuces")
-        if announce:
-            self._announce("Défilement des astuces repris" if playing
-                           else "Défilement des astuces en pause")
-
-    def _toggle_tips_playing(self):
-        self._set_tips_playing(not self._tips_playing)
-
-    def _tips_tick(self):
-        """Astuce suivante, sauf si l'utilisateur est en train de la lire (souris ou focus
-        sur le bloc) ou si la fenêtre n'est pas affichée. Pause possible à tout moment
-        (WCAG 2.2.2)."""
-        if not self._tips_playing or not self.isVisible():
-            return
-        if self.tips_box.underMouse() or any(
-                b.hasFocus() for b in (self.tip_prev, self.tip_play, self.tip_next)):
-            return
-        self._tip_index = (self._tip_index + 1) % len(self.TIPS)
-        self._show_tip(announce=False)
 
     def _hint_plain(self):
         return self._hint_tpl.replace("{key}", self._hotkey_label)
@@ -1559,7 +1515,9 @@ class MainWindow(QMainWindow):
     def _update_key_display(self, scan_code, label):
         self._hotkey_label = label
         self.keycap.set_key_name(label)
-        self._show_tip(announce=False)
+        if self.settings_dialog.shortcuts is not None:   # raccourcis et astuces : nom à jour
+            self.settings_dialog.set_shortcuts(label)
+            self.settings_dialog.update_tab_order()
         self.key_value.setText(f"{label}  (code {scan_code})")
         if is_risky_key(scan_code):
             self.key_warning.setText(
