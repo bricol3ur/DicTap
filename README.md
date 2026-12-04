@@ -105,6 +105,7 @@ Quelques précisions utiles :
   paramètres.
 - **Deux dictées à la suite** sont séparées par une espace, et un point final est ajouté si
   Whisper l'a oublié.
+- **Traduction express (astuce)** : dans les paramètres, choisis une autre langue que la tienne (par exemple Allemand), puis dicte en français : le texte sort souvent déjà traduit. C'est un effet observé du modèle Whisper, **sans garantie** : relis toujours le résultat.
 - **Si le collage n'est pas confirmé** par l'application, la dictée reste disponible : fais Ctrl+V.
 - Les **dernières dictées** sont listées dans la fenêtre (en mémoire seulement). Entrée ou « Copier »
   copie celle qui est sélectionnée, « Vider l'historique » les efface.

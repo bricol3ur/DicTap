@@ -95,6 +95,7 @@ QGroupBox {{
     margin-top: 16px; padding: 14px 12px 12px 12px; font-weight: 600;
 }}
 QGroupBox::title {{ subcontrol-origin: margin; left: 12px; padding: 0 4px; color: {MUTED}; }}
+QGroupBox#tips::title {{ color: {GREEN}; font-weight: 700; }}
 QLabel {{ background: transparent; }}
 QLabel#appTitle {{ font-size: 22pt; font-weight: 700; }}
 QLabel#muted {{ color: {MUTED}; }}
@@ -1047,11 +1048,17 @@ class MainWindow(QMainWindow):
         st.addWidget(note)
         self._stats_box = stats_box
 
-        footer = QLabel("Échap pendant un enregistrement : annuler · Alt+P : pause · "
-                        "Ctrl+virgule : réglages, statistiques et raccourcis")
-        footer.setObjectName("muted")
-        footer.setWordWrap(True)
-        root.addWidget(footer)
+        # --- Trucs et astuces (liste fixe : pas de texte qui change tout seul)
+        tips_box = QGroupBox("Trucs et astuces")
+        tips_box.setObjectName("tips")
+        tl = QVBoxLayout(tips_box)
+        self.tips_label = QLabel()
+        self.tips_label.setWordWrap(True)
+        self.tips_label.setTextFormat(Qt.RichText)
+        self.tips_label.setFocusPolicy(Qt.NoFocus)
+        tl.addWidget(self.tips_label)
+        root.addWidget(tips_box)
+        self._render_tips()
         root.addStretch(1)
 
         # --- Fenêtre Paramètres : Réglages, Statistiques, Raccourcis
@@ -1180,6 +1187,27 @@ class MainWindow(QMainWindow):
     def _main_hint(self):
         return ("Maintiens {key} pour parler · "
                 "Double appui pour le mode mains libres")
+
+    TIPS = (
+        "Double appui sur {key} : dictée mains libres, un appui pour terminer.",
+        "Maj + {key} : ta vraie touche {key}, pour les majuscules.",
+        "Échap pendant l'écoute : annule, rien n'est collé. Alt+P met DicTap en pause ou le reprend.",
+        "Traduction express : dans Paramètres, choisis une autre langue (par exemple Allemand) "
+        "puis dicte en français. Le texte sort souvent déjà traduit. C'est un effet observé de "
+        "Whisper, sans garantie : relis le résultat.",
+        "Une autre application utilise déjà {key} ? Change la touche dans Paramètres "
+        "(Ctrl+virgule).",
+        "Fermer la fenêtre garde DicTap actif près de l'horloge ; Ctrl+Q le quitte.",
+        "Accessibilité : tout se pilote au clavier et les états sont annoncés aux lecteurs "
+        "d'écran. Testé avec NVDA ; les retours JAWS et Narrateur sont bienvenus.",
+    )
+
+    def _render_tips(self):
+        """Astuces : liste à puces ; le nom de la touche suit la touche choisie."""
+        lines = [tip.replace("{key}", self._hotkey_label) for tip in self.TIPS]
+        items = "".join(f"<li>{html.escape(line)}</li>" for line in lines)
+        self.tips_label.setText(f'<ul style="margin: 0 0 0 -18px;">{items}</ul>')
+        self.tips_label.setAccessibleName(" ".join(lines))   # le lecteur d'écran lit le texte
 
     def _hint_plain(self):
         return self._hint_tpl.replace("{key}", self._hotkey_label)
@@ -1461,6 +1489,7 @@ class MainWindow(QMainWindow):
     def _update_key_display(self, scan_code, label):
         self._hotkey_label = label
         self.keycap.set_text(label)
+        self._render_tips()
         self.key_value.setText(f"{label}  (code {scan_code})")
         if is_risky_key(scan_code):
             self.key_warning.setText(

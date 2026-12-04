@@ -107,7 +107,9 @@ class KeyCapAnimationTests(unittest.TestCase):
         self.assertGreater(self.key.width(), before)
 
 
-class MainWindowKeyHintTests(unittest.TestCase):
+class _WindowCase(unittest.TestCase):
+    """Mise en place commune : fenêtre principale avec faux moteur (sans test propre)."""
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.settings = Settings(os.path.join(self.tmp.name, "config.json"))
@@ -130,6 +132,8 @@ class MainWindowKeyHintTests(unittest.TestCase):
         self.win._handle_event({"type": kind, **kw})
         APP.processEvents()
 
+
+class MainWindowKeyHintTests(_WindowCase):
     def test_ready_hint_draws_the_key_and_keeps_full_text_for_screen_readers(self):
         self.event("ready")
         self.assertEqual(self.win.hint_label.textFormat(), Qt.RichText)
@@ -191,3 +195,32 @@ class MainWindowKeyHintTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TipsTests(_WindowCase):
+    """Bloc « Trucs et astuces »."""
+
+    def test_tips_group_is_named_and_green_bold_in_stylesheet(self):
+        box = self.win.tips_label.parentWidget()
+        self.assertEqual(box.title(), "Trucs et astuces")
+        self.assertEqual(box.objectName(), "tips")
+        self.assertIn(f"QGroupBox#tips::title {{ color: {interface.GREEN}; font-weight: 700; }}",
+                      interface.QSS)
+
+    def test_tips_cover_translation_accessibility_and_use_current_key(self):
+        text = self.win.tips_label.accessibleName()
+        self.assertIn("Traduction express", text)
+        self.assertIn("sans garantie", text)
+        self.assertIn("NVDA", text)
+        self.assertIn(f"Double appui sur {self.label}", text)
+        self.assertNotIn("{key}", text)
+
+    def test_tips_follow_key_change(self):
+        self.event("hotkey", scan_code=100, label="F24")
+        text = self.win.tips_label.accessibleName()
+        self.assertIn("Double appui sur F24", text)
+        self.assertNotIn(self.label, text)
+
+    def test_tips_label_has_no_focus_and_is_static(self):
+        self.assertEqual(self.win.tips_label.focusPolicy(), Qt.NoFocus)
+        self.assertNotIn("<img", self.win.tips_label.text())
