@@ -5,8 +5,6 @@ plan validé, application, tests, commit, test réel guidé une action à la foi
 
 ## En cours
 
-- [ ] **Ligne de rappel** (« Français · large-v3-turbo · micro ») : écrite, à valider en réel
-      (NVDA, Entrée ouvre les Paramètres, mise à jour au changement de réglage). Puis commit.
 - [ ] **Renommage « DicTap »** dans les titres, étiquettes et boîtes de dialogue : fait dans
       le code, à vérifier au lancement. Les noms de fichiers, de modules et le dossier
       de données `%LOCALAPPDATA%\dictap\` restent inchangés (pour ne pas perdre les réglages).
@@ -20,10 +18,11 @@ plan validé, application, tests, commit, test réel guidé une action à la foi
    - [x] Vérification qu'aucun texte dicté n'est écrit dans le journal.
    - [ ] Ligne de rappel (voir « En cours »).
 2. **C : exécutable**
-   - [ ] `.exe` sans terminal, raccourci, icône près de l'horloge.
+   - [x] `.exe` sans terminal (C1, testé en réel le 4 décembre 2026).
+   - [ ] Raccourci Bureau, icône près de l'horloge, fermeture qui laisse tourner la dictée (C2).
    - [ ] Modèle téléchargé au premier lancement avec progression.
    - [ ] Erreurs de démarrage écrites dans `dictap.log`.
-   - [ ] Tester `build_exe.bat` (jamais vérifié).
+   - [x] `build_exe.bat` testé.
    - [ ] **Vérifier la licence de redistribution des DLL NVIDIA** avant toute distribution.
 3. **Publication bêta**
    - [ ] D'abord à des amis (visée vers le 8 décembre), puis sur GitHub.
