@@ -57,6 +57,8 @@ copy /y "packaging\Creer un raccourci sur le Bureau.bat" "dist\DicTap\" >nul
 if errorlevel 1 goto :echec
 copy /y "LICENSE" "dist\DicTap\" >nul
 if errorlevel 1 goto :echec
+copy /y "packaging\DicTap.nfo" "dist\DicTap\" >nul
+if errorlevel 1 goto :echec
 
 echo.
 echo ============================================

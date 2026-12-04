@@ -1,9 +1,41 @@
 # DicTap — dictée locale pour Windows
 
-Maintiens **Verr Maj** pour parler, relâche : le texte est transcrit puis collé
-dans l'application active. La transcription (Whisper, via faster-whisper) tourne
-**entièrement sur ton PC** : ni l'audio ni le texte ne sont envoyés. L'audio
-reste en mémoire et n'est jamais écrit sur le disque.
+**Maintiens Verr Maj, parle, relâche : ton texte est transcrit puis collé dans l'application
+active.** La transcription (Whisper, via faster-whisper) tourne **entièrement sur ton PC** : ni
+l'audio ni le texte ne sont envoyés. L'audio reste en mémoire et n'est jamais écrit sur le
+disque. Gratuit, sans publicité, sans compte, licence MIT. **Version bêta.**
+
+*(Le dessin qui suit est purement décoratif : un lecteur d'écran peut passer directement à la
+section « En bref ».)*
+
+```text
+ ____  _      _____
+|  _ \(_) ___|_   _|_ _ _ __
+| | | | |/ __| | |/ _` | '_ \
+| |_| | | (__  | | (_| | |_) |
+|____/|_|\___| |_|\__,_| .__/
+                       |_|
+    dictée vocale 100 % locale
+```
+
+## En bref
+
+- **Dicter partout** : éditeur, traitement de texte, messagerie, navigateur.
+- **Deux gestes** : maintenir la touche (relâcher = transcrire) ou double appui pour le mode
+  mains libres. Échap annule. Maj + Verr Maj garde ta vraie touche Verr Maj.
+- **Rapide** : environ 1,2 s par dictée sur carte graphique NVIDIA, environ 1,9 s sur
+  processeur (mesures sur un PC modeste).
+- **Accessible** : tout au clavier, focus visible, compatible lecteurs d'écran (testé avec NVDA ;
+  Narrateur et JAWS sont pris en compte par conception, tests à venir).
+- **Privé** : aucune connexion Internet après le téléchargement du modèle ; le journal ne contient
+  jamais le texte dicté.
+- **Discret** : icône près de l'horloge, fermer la fenêtre garde la dictée active, Ctrl+Q quitte.
+
+> **Windows SmartScreen ou ton antivirus peut réagir** à DicTap : il écoute une touche du
+> clavier pour fonctionner, comme tout logiciel de dictée. Le code source est libre (MIT) et la
+> somme de contrôle (SHA-256) de chaque archive est publiée avec elle.
+
+Voir aussi `FICHE_APPLICATION.md` (fiche complète) et `BACKLOG.md` (ce qui reste à faire).
 
 ## Gestes
 

@@ -1,0 +1,62 @@
+╔══════════════════════════════════════════════════════════════════════════════╗
+║ ░▒▓ RELEASE INFO ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓ ║
+║                                                                              ║
+║                        ____  _      _____                                    ║
+║                       |  _ \(_) ___|_   _|_ _ _ __                           ║
+║                       | | | | |/ __| | |/ _` | '_ \                          ║
+║                       | |_| | | (__  | | (_| | |_) |                         ║
+║                       |____/|_|\___| |_|\__,_| .__/                          ║
+║                                              |_|                             ║
+║                                                                              ║
+║              d i c t é e   v o c a l e   1 0 0 %   l o c a l e               ║
+║                                                                              ║
+║ ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ ║
+║                                                                              ║
+║ RELEASE .... DicTap — bêta                                                   ║
+║ DATE ....... 04-12-2026                                                      ║
+║ PLATEFORME . Windows 10 / 11                                                 ║
+║ LICENCE .... MIT — libre, gratuit, sans pub, sans compte                     ║
+║ AUTEUR ..... Bricol3ur, créateur de DicTap                                   ║
+║ MOTEUR ..... Whisper (faster-whisper), tout sur TON PC                       ║
+║                                                                              ║
+║ ░▒▓ COMMENT CA MARCHE ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓ ║
+║                                                                              ║
+║   [MAINTIENS] Verr Maj ........ tu parles, tu relâches : texte collé         ║
+║   [DOUBLE APPUI] .............. mains libres (un appui pour finir)           ║
+║   [ECHAP] ..................... annule, rien n'est collé                     ║
+║   [MAJ + VERR MAJ] ............ ta vraie touche Verr Maj reste dispo         ║
+║   [CTRL + VIRGULE] ............ paramètres, statistiques, raccourcis         ║
+║   [CTRL + Q] .................. quitte (fermer la fenêtre = reste actif)     ║
+║                                                                              ║
+║ ░▒▓ AU MENU ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓ ║
+║                                                                              ║
+║   + Transcription locale : ni audio ni texte ne quittent ton PC              ║
+║   + Carte graphique NVIDIA si présente, sinon processeur (repli auto)        ║
+║   + Collage malin : espace entre dictées, point final, ancien presse-papiers ║
+║   + Sons de confirmation, égaliseur de studio, icône près de l'horloge       ║
+║   + Accessible : tout au clavier, testé avec NVDA (Narrateur/JAWS : prévu)   ║
+║   + Aucune connexion Internet après le téléchargement du modèle              ║
+║                                                                              ║
+║ ░▒▓ INSTALLATION EN 3 LIGNES ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓ ║
+║                                                                              ║
+║   1. Décompresse le dossier DicTap où tu veux (environ 1,2 Go).              ║
+║   2. Lance DicTap.exe (ou 'Creer un raccourci sur le Bureau.bat').           ║
+║   3. Au premier lancement, accepte le téléchargement du modèle.              ║
+║                                                                              ║
+║ ░▒▓ A SAVOIR ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓ ║
+║                                                                              ║
+║   ! SmartScreen ou ton antivirus peut réagir : DicTap écoute UNE touche      ║
+║     pour fonctionner, comme tout logiciel de dictée. Le code est libre       ║
+║     (MIT) et le journal ne contient jamais le texte dicté.                   ║
+║   ! Pas de collage dans une application lancée en administrateur.            ║
+║   ! Version bêta : dis-nous ce qui coince, on corrige.                       ║
+║                                                                              ║
+║ ░▒▓ GREETINGS ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓ ║
+║                                                                              ║
+║   OpenAI Whisper  *  Systran faster-whisper  *  OpenNMT CTranslate2          ║
+║   Qt / PySide6  *  NVIDIA CUDA  *  le projet NVDA  *  tous les testeurs      ║
+║                                                                              ║
+║ ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ ║
+║               -- no ads, no cloud, no tracking, no nonsense --               ║
+║ ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ ║
+╚══════════════════════════════════════════════════════════════════════════════╝
