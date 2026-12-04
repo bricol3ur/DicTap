@@ -36,7 +36,9 @@ mais elle est facultative.
 
 **1. Télécharge l'archive.** Sur la page des
 [**Releases**](https://github.com/bricol3ur/DicTap/releases/latest), prends le fichier
-`DicTap-beta-….zip` (environ 700 Mo) dans la liste « Assets ».
+`DicTap-beta-….zip` (environ 740 Mo) dans la liste « Assets ». La taille s'affiche différemment
+selon l'outil (« 705 MB » sur GitHub, « 721 666 Ko » dans l'Explorateur Windows) : ce sont les
+mêmes 738 985 070 octets, comptés avec d'autres unités.
 
 **2. Vérifie-la (facultatif mais recommandé).** Dans PowerShell, dans le dossier du téléchargement :
 
