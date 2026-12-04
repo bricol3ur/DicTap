@@ -20,8 +20,8 @@ plan validé, application, tests, commit, test réel guidé une action à la foi
 2. **C : exécutable**
    - [x] `.exe` sans terminal (C1, testé en réel le 4 décembre 2026).
    - [ ] Raccourci Bureau, icône près de l'horloge, fermeture qui laisse tourner la dictée (C2).
-   - [ ] Modèle téléchargé au premier lancement avec progression.
-   - [ ] Erreurs de démarrage écrites dans `dictap.log`.
+   - [x] Modèle téléchargé au premier lancement avec progression (C3, testé en réel).
+   - [x] Journal du premier lancement vérifié (aucune erreur, aucun texte dicté).
    - [x] `build_exe.bat` testé.
    - [ ] **Vérifier la licence de redistribution des DLL NVIDIA** avant toute distribution.
 3. **Publication bêta**
@@ -71,5 +71,6 @@ plan validé, application, tests, commit, test réel guidé une action à la foi
 
 ## Idées à trier
 
+- Ctrl+Tab / Ctrl+Maj+Tab pour changer d'onglet dans les Paramètres (standard Windows), si un testeur le demande.
 - Orange d'avertissement (message rare) qui peut encore agrandir la page : réserver sa place si gênant.
 - Retour sur la fenêtre stable : surveiller les changements de police ou de zoom Windows.
