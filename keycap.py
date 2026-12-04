@@ -4,7 +4,7 @@ keycap.py - touche de clavier dessinée (aide visuelle, jamais la seule informat
 Deux dessins, un seul module :
   - `keycap_img_html` : un simple contour arrondi autour du nom de la touche, glissé dans une
     phrase (« Maintiens [ Verr Maj ] pour parler »). Plat, un seul trait ;
-  - `KeycapWidget` : une touche de clavier mécanique 3D avec une LED blanche et son halo, à
+  - `KeycapWidget` : une touche de clavier mécanique rétro (flancs biseautés, fenêtre LED blanche, halo), à
     droite du statut. Elle s'enfonce et la LED s'allume pendant qu'on dicte, puis la touche
     remonte (modèle fourni par l'auteur du projet).
 
@@ -14,7 +14,7 @@ Accessibilité :
   - la légende est tracée avec la police et la taille courantes de l'application (elle suit
     le zoom et la mise à l'échelle de Windows), contraste >= 4,5:1 ;
   - le widget n'a jamais le focus ;
-  - animation brève (70 ms), supprimée si Windows a désactivé les animations
+  - animation brève (65 ms), supprimée si Windows a désactivé les animations
     (Paramètres > Accessibilité > Effets visuels) : le changement est alors instantané.
 """
 
@@ -23,10 +23,10 @@ import ctypes
 import html
 import math
 
-from PySide6.QtCore import (Property, QBuffer, QEasingCurve, QIODevice, QPropertyAnimation,
-                            QRectF, QSize, Qt)
+from PySide6.QtCore import (Property, QBuffer, QEasingCurve, QIODevice, QPointF,
+                            QPropertyAnimation, QRectF, QSize, Qt)
 from PySide6.QtGui import (QColor, QFont, QFontMetrics, QFontMetricsF, QLinearGradient,
-                           QPainter, QPen, QPixmap)
+                           QPainter, QPen, QPixmap, QPolygonF)
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
 # Mêmes valeurs que la palette de interface.py (contrastes vérifiés là-bas).
@@ -36,7 +36,7 @@ TEXT = "#F0F0F0"
 
 MAX_TEXT_PX = 150           # au-delà, le nom est abrégé avec « … » (dans le dessin seulement)
 MAX_INLINE_CHARS = 14       # nom plus long : la phrase reste en texte, sans dessin
-PRESS_MS = 70
+PRESS_MS = 65
 
 
 def reduce_motion():
@@ -131,7 +131,7 @@ class KeycapWidget(QWidget):
         self.setAccessibleName("")
         self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
 
-        # Animation fluide (70 ms)
+        # Animation fluide (65 ms)
         self._anim = QPropertyAnimation(self, b"press_progress", self)
         self._anim.setDuration(PRESS_MS)
         self._anim.setEasingCurve(QEasingCurve.OutCubic)
@@ -186,70 +186,84 @@ class KeycapWidget(QWidget):
         self.set_press_progress(1.0 if self._pressed else 0.0)
 
     # --- dessin
+    def _font(self):
+        return QFont("Consolas", 10, QFont.Bold)
+
     def _shown_name(self, font):
-        return QFontMetricsF(font).elidedText(self._key_name, Qt.ElideRight, MAX_TEXT_PX)
+        """Nom en capitales (légende gravée), abrégé avec « … » s'il est très long."""
+        return QFontMetricsF(font).elidedText(self._key_name.upper(), Qt.ElideRight, MAX_TEXT_PX)
 
     def sizeHint(self) -> QSize:
-        font = QFont("Segoe UI", 10, QFont.DemiBold)
-        fm = QFontMetrics(font)
-        text_width = fm.horizontalAdvance(self._shown_name(font))
-        width = max(56, text_width + 46)
-        return QSize(width, 54)
+        font = self._font()
+        text_width = QFontMetrics(font).horizontalAdvance(self._shown_name(font))
+        return QSize(max(84, text_width + 58), 64)
 
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
 
-        w, h = self.width(), self.height()
-        max_travel = 5.0
-        offset_y = self._press_progress * max_travel
+        w, h = float(self.width()), float(self.height())
+        p = self._press_progress
+        travel = p * 5.5                      # course mécanique de la touche
 
-        # 1. Socle / Puits de la touche
-        base_rect = QRectF(1, 1, w - 2, h - 2)
+        # Base de la touche (descend à l'appui)
+        bx1, by1 = 6.0, 5.0 + travel
+        bx2, by2 = w - 6.0, h - 12.0 + travel
+
+        # 1. Halo blanc sous la touche (underglow quand elle est enfoncée)
+        if p > 0.05:
+            glow_rect = QRectF(bx1 - 3.0, by1 - 2.0, (bx2 - bx1) + 6.0, (by2 - by1) + 7.0)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(255, 255, 255, int(65 * p)))
+            painter.drawRoundedRect(glow_rect, 11, 11)
+
+        # 2. Épaisseur inférieure (socle qui s'écrase à l'appui)
+        skirt_height = 6.0 * (1.0 - p * 0.85)
+        if skirt_height > 0.5:
+            skirt_rect = QRectF(bx1, by1 + 2.0, bx2 - bx1, (by2 - by1) + skirt_height)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor("#141418"))
+            painter.drawRoundedRect(skirt_rect, 9, 9)
+
+        # Plateau supérieur (biseau 3D doux)
+        tx1, ty1 = bx1 + 5.0, by1 + 3.5
+        tx2, ty2 = bx2 - 5.0, by2 - 7.5
+
+        # 3. Flancs biseautés
         painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor("#09090b"))
-        painter.drawRoundedRect(base_rect, 10, 10)
+        for color, pts in (
+                ("#1e1e25", ((tx1, ty2), (tx2, ty2), (bx2, by2), (bx1, by2))),     # bas
+                ("#43434f", ((bx1, by1), (tx1, ty1), (tx1, ty2), (bx1, by2))),     # gauche
+                ("#26262e", ((tx2, ty1), (bx2, by1), (bx2, by2), (tx2, ty2))),     # droite
+                ("#4e4e5b", ((bx1, by1), (bx2, by1), (tx2, ty1), (tx1, ty1)))):    # haut
+            painter.setBrush(QColor(color))
+            painter.drawPolygon(QPolygonF([QPointF(x, y) for x, y in pts]))
 
-        # 2. Jupe 3D de la touche
-        skirt_rect = QRectF(4, 9, w - 8, h - 13)
-        painter.setBrush(QColor("#141417"))
-        painter.drawRoundedRect(skirt_rect, 7, 7)
+        # 4. Plateau supérieur, galbe léger
+        top_rect = QRectF(tx1, ty1, tx2 - tx1, ty2 - ty1)
+        top_grad = QLinearGradient(top_rect.topLeft(), top_rect.bottomLeft())
+        top_grad.setColorAt(0.0, QColor("#2d2d35"))
+        top_grad.setColorAt(1.0, QColor("#34343e"))
+        painter.setBrush(top_grad)
+        painter.setPen(QPen(QColor(255, 255, 255, 26), 1))
+        painter.drawRoundedRect(top_rect, 5, 5)
 
-        # 3. Plateau supérieur mobile
-        top_rect = QRectF(4, 4 + offset_y, w - 8, h - 14)
-        grad = QLinearGradient(top_rect.topLeft(), top_rect.bottomLeft())
-        if self._press_progress > 0.5:
-            grad.setColorAt(0, QColor("#27272a"))
-            grad.setColorAt(1, QColor("#202023"))
-        else:
-            grad.setColorAt(0, QColor("#36363c"))
-            grad.setColorAt(1, QColor("#27272a"))
-
-        painter.setBrush(grad)
-        painter.setPen(QPen(QColor(255, 255, 255, 35), 1))
-        painter.drawRoundedRect(top_rect, 7, 7)
-
-        # 4. LED d'état blanche pure avec halo lumineux
-        led_x = top_rect.left() + 14
-        led_y = top_rect.center().y() - 4
-        led_rect = QRectF(led_x, led_y, 8, 8)
-
+        # 5. Fenêtre LED rectangulaire (blanche quand enfoncée)
+        led_w, led_h = 10.0, 5.0
+        led_rect = QRectF(top_rect.left() + 10.0, top_rect.center().y() - led_h / 2, led_w, led_h)
         painter.setPen(Qt.NoPen)
-        if self._press_progress > 0.2:
-            # Double halo blanc doux
-            painter.setBrush(QColor(255, 255, 255, int(45 * self._press_progress)))
-            painter.drawEllipse(led_rect.adjusted(-4, -4, 4, 4))
-            painter.setBrush(QColor(255, 255, 255, int(110 * self._press_progress)))
-            painter.drawEllipse(led_rect.adjusted(-2, -2, 2, 2))
+        if p > 0.15:
+            painter.setBrush(QColor(255, 255, 255, int(85 * p)))
+            painter.drawRoundedRect(led_rect.adjusted(-3, -3, 3, 3), 3, 3)
             painter.setBrush(QColor("#ffffff"))
         else:
-            painter.setBrush(QColor("#3f3f46"))
-        painter.drawEllipse(led_rect)
+            painter.setBrush(QColor("#1a1a20"))
+        painter.drawRoundedRect(led_rect, 1.5, 1.5)
 
-        # 5. Libellé de la touche
-        text_rect = QRectF(led_rect.right() + 8, top_rect.top(), top_rect.width() - 32,
+        # 6. Gravure du texte
+        text_rect = QRectF(led_rect.right() + 9.0, top_rect.top(), top_rect.width() - 28.0,
                            top_rect.height())
-        painter.setPen(QColor("#f4f4f5"))
-        font = QFont("Segoe UI", 10, QFont.DemiBold)
+        font = self._font()
         painter.setFont(font)
+        painter.setPen(QColor("#ffffff") if p > 0.5 else QColor("#d4d4d8"))
         painter.drawText(text_rect, Qt.AlignVCenter | Qt.AlignLeft, self._shown_name(font))

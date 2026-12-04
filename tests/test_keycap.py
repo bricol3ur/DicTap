@@ -61,7 +61,9 @@ class KeyCapDrawingTests(unittest.TestCase):
         key = keycap.KeycapWidget("Verr Maj")
         key.show()
         APP.processEvents()
-        centre = lambda img: img.pixelColor(18, key.height() // 2 - 4 + 4).lightness()
+        def brightest(img):                       # le point le plus clair de la zone de la LED
+            return max(img.pixelColor(x, y).lightness() for x in range(20, 32) for y in range(22, 38))
+        centre = brightest
         off = centre(key.grab().toImage())
         key.set_pressed(True, animate=False)
         APP.processEvents()
